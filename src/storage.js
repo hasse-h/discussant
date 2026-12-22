@@ -18,12 +18,13 @@ const DEFAULT_CONFIG = {
 const DEFAULT_CREDENTIALS = {
     apiKey: '',
     groqApiKey: '',
+    vertexAccessToken: '', // optional short-lived OAuth2 override for vertexAuthMode 'access_token'
 };
 
 const DEFAULT_PREFERENCES = {
     customPrompt: '',
-    providerMode: 'byok',
-    selectedProfile: 'interview',
+    providerMode: 'vertex',
+    selectedProfile: 'discussant',
     selectedLanguage: 'en-US',
     selectedScreenshotInterval: '5',
     selectedImageQuality: 'medium',
@@ -34,6 +35,11 @@ const DEFAULT_PREFERENCES = {
     googleSearchEnabled: false,
     localLlmModel: 'unsloth/Qwen3.5-4B-GGUF:Q4_K_M',
     whisperModel: 'tiny.en',
+    vertexProject: '', // empty = auto-detect from gcloud config
+    vertexLocation: 'eu',
+    vertexModel: 'gemini-3.8-live',
+    vertexAuthMode: 'adc',
+    vertexServiceAccountPath: '',
 };
 
 const DEFAULT_KEYBINDS = null; // null means use system defaults
@@ -48,11 +54,11 @@ function getConfigDir() {
     let configDir;
 
     if (platform === 'win32') {
-        configDir = path.join(os.homedir(), 'AppData', 'Roaming', 'cheating-daddy-config');
+        configDir = path.join(os.homedir(), 'AppData', 'Roaming', 'discussant-config');
     } else if (platform === 'darwin') {
-        configDir = path.join(os.homedir(), 'Library', 'Application Support', 'cheating-daddy-config');
+        configDir = path.join(os.homedir(), 'Library', 'Application Support', 'discussant-config');
     } else {
-        configDir = path.join(os.homedir(), '.config', 'cheating-daddy-config');
+        configDir = path.join(os.homedir(), '.config', 'discussant-config');
     }
 
     return configDir;

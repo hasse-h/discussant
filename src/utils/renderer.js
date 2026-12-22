@@ -192,6 +192,13 @@ async function initializeCloud(profile = 'interview') {
     }
 }
 
+async function initializeVertex(profile = 'discussant', language = 'en-US') {
+    const prefs = await storage.getPreferences();
+    const result = await ipcRenderer.invoke('initialize-vertex', { profile, customPrompt: prefs.customPrompt || '', language });
+    cheatingDaddy.setStatus(result && result.success ? 'Live' : 'error');
+    return result;
+}
+
 // Listen for status updates
 ipcRenderer.on('update-status', (event, status) => {
     console.log('Status update:', status);
@@ -1087,6 +1094,7 @@ const cheatingDaddy = {
     // Core functionality
     initializeGemini,
     initializeCloud,
+    initializeVertex,
     initializeLocal,
     cancelLocalInitialization,
     startCapture,
