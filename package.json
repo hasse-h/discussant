@@ -9,7 +9,8 @@
         "package": "electron-forge package",
         "make": "electron-forge make",
         "publish": "electron-forge publish",
-        "lint": "echo \"No linting configured\""
+        "lint": "echo \"No linting configured\"",
+        "test": "node --test test/*.test.js"
     },
     "keywords": [
         "ai-interview-assistant",
@@ -34,6 +35,8 @@
     "dependencies": {
         "@google/genai": "^1.2.0",
         "electron-squirrel-startup": "^1.0.1",
+        "mammoth": "^1.13.1",
+        "pdf-parse": "^1.1.1",
         "ws": "^8.19.0"
     },
     "devDependencies": {
@@ -47,7 +50,8 @@
         "@electron-forge/plugin-fuses": "^7.8.1",
         "@electron/fuses": "^1.8.0",
         "@reforged/maker-appimage": "^5.0.0",
-        "electron": "^30.0.5"
+        "electron": "^30.0.5",
+        "jszip": "^3.10.2"
     },
     "homepage": "https://cheatingdaddy.com"
 }

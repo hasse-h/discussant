@@ -1,0 +1,419 @@
+import { html, css, LitElement } from '../../assets/lit-core-2.7.4.min.js';
+
+const ACCEPTED_EXTS = ['txt', 'md', 'markdown', 'pdf', 'docx', 'csv', 'json'];
+const NOTES_SAVE_DELAY_MS = 600;
+
+function formatChars(n) {
+    if (n < 1000) return `${n} chars`;
+    return `${(n / 1000).toFixed(n < 10000 ? 1 : 0)}k chars`;
+}
+
+function ipc() {
+    return window.require('electron').ipcRenderer;
+}
+
+export class PrepMaterialsPanel extends LitElement {
+    static properties = {
+        _files: { state: true },
+        _notes: { state: true },
+        _totalChars: { state: true },
+        _dragging: { state: true },
+        _busy: { state: true },
+        _error: { state: true },
+    };
+
+    static styles = css`
+        * {
+            box-sizing: border-box;
+            font-family: var(--font);
+            cursor: default;
+        }
+
+        :host {
+            display: block;
+            width: 100%;
+        }
+
+        .panel {
+            display: flex;
+            flex-direction: column;
+            gap: var(--space-sm);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-md);
+            background: var(--bg-surface);
+            padding: var(--space-md);
+        }
+
+        .header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: var(--space-sm);
+        }
+
+        .title {
+            color: var(--text-primary);
+            font-size: var(--font-size-sm);
+            font-weight: var(--font-weight-semibold);
+        }
+
+        .summary {
+            color: var(--text-secondary);
+            font-size: var(--font-size-xs);
+            background: var(--bg-elevated);
+            border: 1px solid var(--border);
+            border-radius: 999px;
+            padding: 2px 8px;
+            white-space: nowrap;
+        }
+
+        .actions {
+            display: flex;
+            gap: var(--space-xs);
+        }
+
+        button {
+            cursor: pointer;
+            font-size: var(--font-size-xs);
+            color: var(--text-primary);
+            background: var(--bg-elevated);
+            border: 1px solid var(--border-strong);
+            border-radius: var(--radius-sm);
+            padding: 4px 10px;
+            transition: background var(--transition);
+        }
+
+        button:hover:not(:disabled) {
+            background: var(--bg-hover);
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        button.danger {
+            color: var(--danger);
+        }
+
+        .dropzone {
+            border: 1px dashed var(--border-strong);
+            border-radius: var(--radius-sm);
+            padding: var(--space-sm) var(--space-md);
+            color: var(--text-muted);
+            font-size: var(--font-size-xs);
+            text-align: center;
+            transition:
+                border-color var(--transition),
+                background var(--transition);
+        }
+
+        .dropzone.dragging {
+            border-color: var(--accent);
+            background: var(--bg-elevated);
+            color: var(--text-secondary);
+        }
+
+        .file-list {
+            list-style: none;
+            margin: 0;
+            padding: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            max-height: 160px;
+            overflow-y: auto;
+        }
+
+        .file {
+            display: flex;
+            align-items: center;
+            gap: var(--space-sm);
+            padding: 4px 6px;
+            border-radius: var(--radius-sm);
+            font-size: var(--font-size-xs);
+        }
+
+        .file:hover {
+            background: var(--bg-hover);
+        }
+
+        .badge {
+            font-family: var(--font-mono);
+            font-size: 10px;
+            text-transform: uppercase;
+            color: var(--accent);
+            border: 1px solid var(--border-strong);
+            border-radius: var(--radius-sm);
+            padding: 0 4px;
+            flex-shrink: 0;
+        }
+
+        .name {
+            color: var(--text-primary);
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .chars {
+            color: var(--text-muted);
+            white-space: nowrap;
+        }
+
+        .truncated {
+            color: var(--warning);
+        }
+
+        .remove {
+            border: none;
+            background: transparent;
+            color: var(--text-muted);
+            padding: 0 4px;
+            font-size: var(--font-size-sm);
+            line-height: 1;
+        }
+
+        .remove:hover:not(:disabled) {
+            color: var(--danger);
+            background: transparent;
+        }
+
+        textarea {
+            width: 100%;
+            min-height: 72px;
+            resize: vertical;
+            background: var(--bg-app);
+            color: var(--text-primary);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-sm);
+            padding: var(--space-sm);
+            font-size: var(--font-size-xs);
+            line-height: var(--line-height);
+            cursor: text;
+            user-select: text;
+        }
+
+        textarea:focus {
+            outline: none;
+            border-color: var(--accent);
+        }
+
+        textarea::placeholder {
+            color: var(--text-muted);
+        }
+
+        .error {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: var(--space-sm);
+            color: var(--danger);
+            font-size: var(--font-size-xs);
+            background: color-mix(in srgb, var(--danger) 10%, transparent);
+            border-radius: var(--radius-sm);
+            padding: 4px 8px;
+            white-space: pre-line;
+        }
+    `;
+
+    constructor() {
+        super();
+        this._files = [];
+        this._notes = '';
+        this._totalChars = 0;
+        this._dragging = false;
+        this._busy = false;
+        this._error = '';
+        this._notesTimer = null;
+        this._errorTimer = null;
+    }
+
+    connectedCallback() {
+        super.connectedCallback();
+        this._call('prep:get-state');
+    }
+
+    disconnectedCallback() {
+        super.disconnectedCallback();
+        if (this._notesTimer) this._flushNotes();
+        clearTimeout(this._errorTimer);
+    }
+
+    async _call(channel, ...args) {
+        try {
+            const res = await ipc().invoke(channel, ...args);
+            if (!res?.success) throw new Error(res?.error || 'Unknown error');
+            this._applyState(res.data);
+            return res.data;
+        } catch (err) {
+            this._showError(err.message);
+            return null;
+        }
+    }
+
+    _applyState(state, { keepNotes = false } = {}) {
+        this._files = state.files || [];
+        this._totalChars = state.totalChars || 0;
+        // Don't clobber what the user is typing with a slightly older saved copy
+        if (!keepNotes && !this._notesTimer) this._notes = state.notes || '';
+        if (state.errors?.length) this._showError(state.errors.map(e => `${e.name}: ${e.error}`).join('\n'));
+    }
+
+    _showError(message) {
+        this._error = message;
+        clearTimeout(this._errorTimer);
+        this._errorTimer = setTimeout(() => (this._error = ''), 8000);
+        this.dispatchEvent(new CustomEvent('prep-error', { detail: { message }, bubbles: true, composed: true }));
+    }
+
+    async _withBusy(fn) {
+        this._busy = true;
+        try {
+            await fn();
+        } finally {
+            this._busy = false;
+            this.dispatchEvent(
+                new CustomEvent('prep-changed', {
+                    detail: { files: this._files.length, totalChars: this._totalChars },
+                    bubbles: true,
+                    composed: true,
+                })
+            );
+        }
+    }
+
+    _pickFiles() {
+        return this._withBusy(() => this._call('prep:pick-files'));
+    }
+
+    _removeFile(id) {
+        return this._withBusy(() => this._call('prep:remove-file', id));
+    }
+
+    _clearAll() {
+        clearTimeout(this._notesTimer);
+        this._notesTimer = null;
+        return this._withBusy(() => this._call('prep:clear-all'));
+    }
+
+    _onNotesInput(e) {
+        this._notes = e.target.value;
+        clearTimeout(this._notesTimer);
+        this._notesTimer = setTimeout(() => this._flushNotes(), NOTES_SAVE_DELAY_MS);
+    }
+
+    async _flushNotes() {
+        clearTimeout(this._notesTimer);
+        this._notesTimer = null;
+        try {
+            const res = await ipc().invoke('prep:set-notes', this._notes);
+            if (!res?.success) throw new Error(res?.error || 'Could not save notes');
+            this._applyState(res.data, { keepNotes: true });
+        } catch (err) {
+            this._showError(err.message);
+        }
+    }
+
+    _onDragOver(e) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        this._dragging = true;
+    }
+
+    _onDragLeave(e) {
+        if (!e.currentTarget.contains(e.relatedTarget)) this._dragging = false;
+    }
+
+    async _onDrop(e) {
+        e.preventDefault();
+        this._dragging = false;
+        const { webUtils } = window.require('electron');
+        const paths = [];
+        const rejected = [];
+        for (const file of e.dataTransfer?.files || []) {
+            const ext = file.name.split('.').pop().toLowerCase();
+            // webUtils.getPathForFile replaces File.path, which Electron 32+ removes
+            const filePath = webUtils?.getPathForFile ? webUtils.getPathForFile(file) : file.path;
+            if (!ACCEPTED_EXTS.includes(ext) || !filePath) rejected.push(file.name);
+            else paths.push(filePath);
+        }
+        if (rejected.length) this._showError(`Unsupported file${rejected.length > 1 ? 's' : ''}: ${rejected.join(', ')}`);
+        if (paths.length) await this._withBusy(() => this._call('prep:add-files', paths));
+    }
+
+    render() {
+        const hasContent = this._files.length > 0 || this._notes.trim().length > 0;
+        return html`
+            <div class="panel">
+                <div class="header">
+                    <span class="title">Preparatory materials</span>
+                    <span class="summary" title="Loaded into the AI context when the session starts">
+                        ${this._files.length} file${this._files.length === 1 ? '' : 's'} · ${formatChars(this._totalChars)}
+                    </span>
+                    <div class="actions">
+                        ${hasContent ? html`<button class="danger" ?disabled=${this._busy} @click=${this._clearAll}>Clear All</button>` : ''}
+                        <button ?disabled=${this._busy} @click=${this._pickFiles}>${this._busy ? 'Loading…' : 'Add Files'}</button>
+                    </div>
+                </div>
+
+                <div
+                    class="dropzone ${this._dragging ? 'dragging' : ''}"
+                    @dragover=${this._onDragOver}
+                    @dragleave=${this._onDragLeave}
+                    @drop=${this._onDrop}
+                >
+                    Drop .txt, .md, .pdf, .docx, .csv or .json files here
+                </div>
+
+                ${
+                    this._files.length
+                        ? html`<ul class="file-list">
+                              ${this._files.map(
+                                  f =>
+                                      html`<li class="file" title=${f.preview || ''}>
+                                          <span class="badge">${f.ext}</span>
+                                          <span class="name">${f.name}</span>
+                                          <span
+                                              class="chars ${f.truncated ? 'truncated' : ''}"
+                                              title=${f.truncated ? 'Truncated to fit the size limit' : ''}
+                                              >${formatChars(f.charCount)}${f.truncated ? ' (truncated)' : ''}</span
+                                          >
+                                          <button
+                                              class="remove"
+                                              aria-label="Remove ${f.name}"
+                                              ?disabled=${this._busy}
+                                              @click=${() => this._removeFile(f.id)}
+                                          >
+                                              ×
+                                          </button>
+                                      </li>`
+                              )}
+                          </ul>`
+                        : ''
+                }
+
+                <textarea
+                    aria-label="Pre-meeting notes"
+                    placeholder="Meeting brief, talking points, key facts..."
+                    .value=${this._notes}
+                    @input=${this._onNotesInput}
+                    @blur=${() => this._notesTimer && this._flushNotes()}
+                ></textarea>
+
+                ${
+                    this._error
+                        ? html`<div class="error" role="alert">
+                              <span>${this._error}</span>
+                              <button class="remove" aria-label="Dismiss" @click=${() => (this._error = '')}>×</button>
+                          </div>`
+                        : ''
+                }
+            </div>
+        `;
+    }
+}
+
+customElements.define('prep-materials-panel', PrepMaterialsPanel);
