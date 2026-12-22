@@ -102,8 +102,8 @@ export class MainView extends LitElement {
         .start-button {
             position: relative;
             overflow: hidden;
-            background: var(--accent);
-            color: #ffffff;
+            background: var(--start-button-background, var(--accent));
+            color: var(--start-button-color, var(--bg-app));
             border: none;
             padding: 12px var(--space-md);
             border-radius: var(--radius-sm);
