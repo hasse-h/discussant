@@ -11,6 +11,7 @@ const {
     buildCascadeRequest,
     TurnBatcher,
     createCascade,
+    isUtteranceEnd,
 } = require('../src/utils/vertexCascade');
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -186,4 +187,13 @@ test('stop() cancels pending turns and in-flight answers', async () => {
     await sleep(800);
     assert.equal(requests.length, 1);
     assert.deepEqual(saved, []);
+});
+
+test('utterance end detection covers transcribe-live signals', () => {
+    assert.equal(isUtteranceEnd({ serverContent: { generationComplete: true } }), true);
+    assert.equal(isUtteranceEnd({ voiceActivity: { voiceActivityType: 'ACTIVITY_END' } }), true);
+    assert.equal(isUtteranceEnd({ serverContent: { inputTranscription: { text: 'x', finished: true } } }), true);
+    assert.equal(isUtteranceEnd({ serverContent: { turnComplete: true } }), true);
+    assert.equal(isUtteranceEnd({ serverContent: { interimInputTranscription: { text: 'How does' } } }), false);
+    assert.equal(isUtteranceEnd({ voiceActivity: { voiceActivityType: 'ACTIVITY_START' } }), false);
 });

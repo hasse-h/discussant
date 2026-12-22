@@ -67,6 +67,14 @@ class TurnBatcher {
     }
 }
 
+// gemini-transcribe-live-1 ends an utterance with generationComplete (+ voiceActivity ACTIVITY_END), never finished/turnComplete.
+function isUtteranceEnd(message) {
+    const sc = message?.serverContent;
+    return Boolean(
+        sc?.inputTranscription?.finished || sc?.turnComplete || sc?.generationComplete || message?.voiceActivity?.voiceActivityType === 'ACTIVITY_END'
+    );
+}
+
 function chunkText(chunk) {
     const parts = chunk?.candidates?.[0]?.content?.parts;
     if (!Array.isArray(parts)) return typeof chunk?.text === 'string' ? chunk.text : '';
@@ -151,6 +159,7 @@ function createCascade(deps) {
 }
 
 module.exports = {
+    isUtteranceEnd,
     CASCADE_MODELS,
     STT_MODELS,
     THINKING_LEVELS,

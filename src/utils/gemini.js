@@ -14,7 +14,7 @@ const {
     getCredentials,
 } = require('../storage');
 const { detectGcloudDefaults, checkVertexAuthStatus, createVertexGenAIClient, resolveVertexConfig } = require('./vertexAuth');
-const { createCascade } = require('./vertexCascade');
+const { createCascade, isUtteranceEnd } = require('./vertexCascade');
 const { discussionMemory } = require('./discussionMemory');
 const { connectCloud, sendCloudAudio, sendCloudText, sendCloudImage, closeCloud, isCloudActive, setOnTurnComplete } = require('./cloud');
 const { startTransportLog, logTransportEvent, closeTransportLog } = require('./transportLogger');
@@ -857,7 +857,7 @@ function handleVertexMessage(message) {
             const live = [cascade.batcher.pending(), sttPartial.trim()].filter(Boolean).join(' ');
             if (live) sendToRenderer('transcript-update', { text: live, final: false });
         }
-        if ((tr?.finished || sc?.turnComplete) && sttPartial.trim()) {
+        if (isUtteranceEnd(message) && sttPartial.trim()) {
             cascade.batcher.push(sttPartial);
             sttPartial = '';
         }
