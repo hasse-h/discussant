@@ -1,3 +1,4 @@
+const { isNoResponse } = require('./silence');
 // Vertex Frontier Cascade: streaming STT (Live API transcribe model) -> frontier answer LLM (generateContentStream).
 // Pure logic with injected I/O so it is testable without Electron or network.
 const { isQuestion } = require('./discussionMemory');
@@ -141,7 +142,7 @@ function createCascade(deps) {
 
     // A partially streamed answer is already on screen, so memory must hold it too.
     const rememberPartial = (q, text) => {
-        if (text.trim()) deps.memory.addAssistantAnswer(q, `${text.trim()} [interrupted]`);
+        if (text.trim() && !isNoResponse(text)) deps.memory.addAssistantAnswer(q, `${text.trim()} [interrupted]`);
     };
 
     // Newest question wins: the previous stream is aborted and its late chunks are dropped.
@@ -211,7 +212,7 @@ function createCascade(deps) {
             deps.send('update-status', 'Answer error: ' + message);
             return { success: false, error: message };
         }
-        if (full) {
+        if (full && !isNoResponse(full)) {
             deps.memory.addAssistantAnswer(q, full);
             deps.saveTurn(q, full);
         }

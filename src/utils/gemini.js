@@ -1,3 +1,4 @@
+const { isNoResponse, createResponseGate } = require('./silence');
 const { GoogleGenAI, Modality } = require('@google/genai');
 const { BrowserWindow, ipcMain } = require('electron');
 const fs = require('fs');
@@ -58,12 +59,16 @@ let reconnectAttempts = 0;
 const MAX_RECONNECT_ATTEMPTS = 3;
 const RECONNECT_DELAY = 2000;
 
-function sendToRenderer(channel, data) {
+function rawSendToRenderer(channel, data) {
     const windows = BrowserWindow.getAllWindows();
     if (windows.length > 0) {
         windows[0].webContents.send(channel, data);
     }
 }
+
+// Answers are gated so a [NO_RESPONSE] silence signal (or leaked meta-commentary) never
+// flashes in the UI or replaces the previous answer.
+const sendToRenderer = createResponseGate(rawSendToRenderer);
 
 // Build context message for session restoration
 function buildContextMessage() {
@@ -126,6 +131,7 @@ function initializeNewSession(profile = null, customPrompt = null) {
 }
 
 function saveConversationTurn(transcription, aiResponse) {
+    if (isNoResponse(aiResponse)) return; // silence signals are never saved as history turns
     if (!currentSessionId) {
         initializeNewSession();
     }
@@ -735,7 +741,7 @@ function commitVertexTurn() {
     const answer = vertexTurn.answer.trim();
     vertexTurn = { heard: '', answer: '', typed: '' };
     if (heard) discussionMemory.addOtherPartyUtterance(heard);
-    if (answer) {
+    if (answer && !isNoResponse(answer)) {
         const question = typed || heard;
         discussionMemory.addAssistantAnswer(question, answer);
         saveConversationTurn(question || discussionMemory.lastQuestion || '(no transcript)', answer);
