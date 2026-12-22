@@ -4,7 +4,6 @@ import { CustomizeView } from '../views/CustomizeView.js';
 import { HelpView } from '../views/HelpView.js';
 import { HistoryView } from '../views/HistoryView.js';
 import { AssistantView } from '../views/AssistantView.js';
-import { OnboardingView } from '../views/OnboardingView.js';
 import { AICustomizeView } from '../views/AICustomizeView.js';
 import { FeedbackView } from '../views/FeedbackView.js';
 
@@ -24,7 +23,6 @@ export class CheatingDaddyApp extends LitElement {
             width: 100%;
             height: 100vh;
             overflow: hidden;
-            border-radius: 12px;
             background: var(--bg-app);
             color: var(--text-primary);
         }
@@ -33,11 +31,8 @@ export class CheatingDaddyApp extends LitElement {
 
         .app-shell {
             display: flex;
-            height: calc(100vh - 2px);
-            margin: 1px;
+            height: 100vh;
             overflow: hidden;
-            border: 2px solid rgba(255, 255, 255, 0.18);
-            border-radius: 11px;
         }
 
         .top-drag-bar {
@@ -49,7 +44,6 @@ export class CheatingDaddyApp extends LitElement {
             display: flex;
             align-items: center;
             height: 38px;
-            background: transparent;
         }
 
         .drag-region {
@@ -60,41 +54,6 @@ export class CheatingDaddyApp extends LitElement {
 
         .top-drag-bar.hidden {
             display: none;
-        }
-
-        .traffic-lights {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            padding: 0 var(--space-md);
-            height: 100%;
-            -webkit-app-region: no-drag;
-        }
-
-        .traffic-light {
-            width: 12px;
-            height: 12px;
-            border-radius: 50%;
-            border: none;
-            cursor: pointer;
-            padding: 0;
-            transition: opacity 0.15s ease;
-        }
-
-        .traffic-light:hover {
-            opacity: 0.8;
-        }
-
-        .traffic-light.close {
-            background: #ff5f57;
-        }
-
-        .traffic-light.minimize {
-            background: #febc2e;
-        }
-
-        .traffic-light.maximize {
-            background: #28c840;
         }
 
         .sidebar {
@@ -200,32 +159,11 @@ export class CheatingDaddyApp extends LitElement {
             transition:
                 background var(--transition),
                 border-color var(--transition);
-            animation: update-wobble 5s ease-in-out infinite;
         }
 
         .update-btn:hover {
             background: rgba(239, 68, 68, 0.14);
             border-color: rgba(239, 68, 68, 0.35);
-        }
-
-        @keyframes update-wobble {
-            0%,
-            90%,
-            100% {
-                transform: rotate(0deg);
-            }
-            92% {
-                transform: rotate(-2deg);
-            }
-            94% {
-                transform: rotate(2deg);
-            }
-            96% {
-                transform: rotate(-1.5deg);
-            }
-            98% {
-                transform: rotate(1.5deg);
-            }
         }
 
         .update-btn svg {
@@ -256,7 +194,7 @@ export class CheatingDaddyApp extends LitElement {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            padding: 0 var(--space-md);
+            padding: 0 var(--space-md) 0 80px; /* clear native macOS traffic lights */
             background: var(--bg-surface);
             border-bottom: 1px solid var(--border);
             height: 36px;
@@ -340,14 +278,6 @@ export class CheatingDaddyApp extends LitElement {
             flex-direction: column;
         }
 
-        /* Onboarding fills everything */
-        .fullscreen {
-            position: fixed;
-            inset: 0;
-            z-index: 100;
-            background: var(--bg-app);
-        }
-
         ::-webkit-scrollbar {
             width: 6px;
             height: 6px;
@@ -381,7 +311,6 @@ export class CheatingDaddyApp extends LitElement {
         selectedImageQuality: { type: String },
         layoutMode: { type: String },
         _viewInstances: { type: Object, state: true },
-        _isClickThrough: { state: true },
         _awaitingNewResponse: { state: true },
         shouldAnimateResponse: { type: Boolean },
         _storageLoaded: { state: true },
@@ -405,7 +334,6 @@ export class CheatingDaddyApp extends LitElement {
         this.responses = [];
         this.currentResponseIndex = -1;
         this._viewInstances = new Map();
-        this._isClickThrough = false;
         this._awaitingNewResponse = false;
         this._currentResponseIsComplete = true;
         this.shouldAnimateResponse = false;
@@ -434,7 +362,7 @@ export class CheatingDaddyApp extends LitElement {
         try {
             const [config, prefs] = await Promise.all([cheatingDaddy.storage.getConfig(), cheatingDaddy.storage.getPreferences()]);
 
-            this.currentView = config.onboarded ? 'main' : 'onboarding';
+            this.currentView = 'main';
             this.selectedProfile = prefs.selectedProfile || 'discussant';
             this.selectedLanguage = prefs.selectedLanguage || 'en-US';
             this.selectedScreenshotInterval = prefs.selectedScreenshotInterval || '5';
@@ -458,9 +386,6 @@ export class CheatingDaddyApp extends LitElement {
             ipcRenderer.on('new-response', (_, response) => this.addNewResponse(response));
             ipcRenderer.on('update-response', (_, response) => this.updateCurrentResponse(response));
             ipcRenderer.on('update-status', (_, status) => this.setStatus(status));
-            ipcRenderer.on('click-through-toggled', (_, isEnabled) => {
-                this._isClickThrough = isEnabled;
-            });
             ipcRenderer.on('reconnect-failed', (_, data) => this.addNewResponse(data.message));
             ipcRenderer.on('whisper-downloading', (_, downloading) => {
                 this._whisperDownloading = downloading;
@@ -479,7 +404,6 @@ export class CheatingDaddyApp extends LitElement {
             ipcRenderer.removeAllListeners('new-response');
             ipcRenderer.removeAllListeners('update-response');
             ipcRenderer.removeAllListeners('update-status');
-            ipcRenderer.removeAllListeners('click-through-toggled');
             ipcRenderer.removeAllListeners('reconnect-failed');
             ipcRenderer.removeAllListeners('whisper-downloading');
             ipcRenderer.removeAllListeners('local-ai-download-progress');
@@ -563,20 +487,6 @@ export class CheatingDaddyApp extends LitElement {
                 const { ipcRenderer } = window.require('electron');
                 await ipcRenderer.invoke('quit-application');
             }
-        }
-    }
-
-    async _handleMinimize() {
-        if (window.require) {
-            const { ipcRenderer } = window.require('electron');
-            await ipcRenderer.invoke('window-minimize');
-        }
-    }
-
-    async handleHideToggle() {
-        if (window.require) {
-            const { ipcRenderer } = window.require('electron');
-            await ipcRenderer.invoke('toggle-window-visibility');
         }
     }
 
@@ -718,19 +628,6 @@ export class CheatingDaddyApp extends LitElement {
         this.requestUpdate();
     }
 
-    handleOnboardingComplete() {
-        this.currentView = 'main';
-    }
-
-    updated(changedProperties) {
-        super.updated(changedProperties);
-
-        if (changedProperties.has('currentView') && window.require) {
-            const { ipcRenderer } = window.require('electron');
-            ipcRenderer.send('view-changed', this.currentView);
-        }
-    }
-
     // ── Helpers ──
 
     _isLiveMode() {
@@ -741,11 +638,6 @@ export class CheatingDaddyApp extends LitElement {
 
     renderCurrentView() {
         switch (this.currentView) {
-            case 'onboarding':
-                return html`
-                    <onboarding-view .onComplete=${() => this.handleOnboardingComplete()} .onClose=${() => this.handleClose()}></onboarding-view>
-                `;
-
             case 'main':
                 return html`
                     <main-view
@@ -963,29 +855,17 @@ export class CheatingDaddyApp extends LitElement {
                 <div class="live-bar-right">
                     ${this.statusText ? html`<span class="live-bar-text">${this.statusText}</span>` : ''}
                     <span class="live-bar-text">${this.getElapsedTime()}</span>
-                    ${this._isClickThrough ? html`<span class="live-bar-text">[click through]</span>` : ''}
-                    <span class="live-bar-text clickable" @click=${() => this.handleHideToggle()}>[hide]</span>
                 </div>
             </div>
         `;
     }
 
     render() {
-        // Onboarding is fullscreen, no sidebar
-        if (this.currentView === 'onboarding') {
-            return html` <div class="fullscreen">${this.renderCurrentView()}</div> `;
-        }
-
         const isLive = this._isLiveMode();
 
         return html`
             <div class="app-shell">
                 <div class="top-drag-bar ${isLive ? 'hidden' : ''}">
-                    <div class="traffic-lights">
-                        <button class="traffic-light close" @click=${() => this.handleClose()} title="Close"></button>
-                        <button class="traffic-light minimize" @click=${() => this._handleMinimize()} title="Minimize"></button>
-                        <button class="traffic-light maximize" title="Maximize"></button>
-                    </div>
                     <div class="drag-region"></div>
                 </div>
                 ${this.renderSidebar()}

@@ -798,7 +798,7 @@ const cheatingDaddyApp = document.querySelector('cheating-daddy-app');
 const theme = {
     themes: {
         dark: {
-            background: '#101010',
+            background: '#121212',
             text: '#e0e0e0',
             textSecondary: '#a0a0a0',
             textMuted: '#6b6b6b',
@@ -977,7 +977,7 @@ const theme = {
         };
     },
 
-    applyBackgrounds(backgroundColor, alpha = 0.8) {
+    applyBackgrounds(backgroundColor) {
         const root = document.documentElement;
         const baseRgb = this.hexToRgb(backgroundColor);
 
@@ -985,14 +985,15 @@ const theme = {
         const isLight = (baseRgb.r + baseRgb.g + baseRgb.b) / 3 > 128;
         const adjust = isLight ? this.darkenColor.bind(this) : this.lightenColor.bind(this);
 
-        const secondary = adjust(baseRgb, 10);
-        const tertiary = adjust(baseRgb, 22);
-        const hover = adjust(baseRgb, 28);
+        // Opaque surfaces; dark theme yields #121212 / #1a1a1a / #222222.
+        const secondary = adjust(baseRgb, 8);
+        const tertiary = adjust(baseRgb, 16);
+        const hover = adjust(baseRgb, 24);
 
-        const bgBase = `rgba(${baseRgb.r}, ${baseRgb.g}, ${baseRgb.b}, ${alpha})`;
-        const bgSurface = `rgba(${secondary.r}, ${secondary.g}, ${secondary.b}, ${alpha})`;
-        const bgElevated = `rgba(${tertiary.r}, ${tertiary.g}, ${tertiary.b}, ${alpha})`;
-        const bgHover = `rgba(${hover.r}, ${hover.g}, ${hover.b}, ${alpha})`;
+        const bgBase = `rgb(${baseRgb.r}, ${baseRgb.g}, ${baseRgb.b})`;
+        const bgSurface = `rgb(${secondary.r}, ${secondary.g}, ${secondary.b})`;
+        const bgElevated = `rgb(${tertiary.r}, ${tertiary.g}, ${tertiary.b})`;
+        const bgHover = `rgb(${hover.r}, ${hover.g}, ${hover.b})`;
 
         // New design tokens (used by components)
         root.style.setProperty('--bg-app', bgBase);
@@ -1012,7 +1013,7 @@ const theme = {
         root.style.setProperty('--scrollbar-background', bgBase);
     },
 
-    apply(themeName, alpha = 0.8) {
+    apply(themeName) {
         const colors = this.get(themeName);
         this.current = themeName;
         const root = document.documentElement;
@@ -1050,15 +1051,14 @@ const theme = {
         root.style.setProperty('--success-color', '#4caf50');
 
         // Also apply background colors from theme
-        this.applyBackgrounds(colors.background, alpha);
+        this.applyBackgrounds(colors.background);
     },
 
     async load() {
         try {
             const prefs = await storage.getPreferences();
             const themeName = prefs.theme || 'dark';
-            const alpha = prefs.backgroundTransparency ?? 0.8;
-            this.apply(themeName, alpha);
+            this.apply(themeName);
             return themeName;
         } catch (err) {
             this.apply('dark');

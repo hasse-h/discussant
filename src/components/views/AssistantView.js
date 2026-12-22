@@ -372,15 +372,7 @@ export class AssistantView extends LitElement {
         }
 
         .analyze-btn.analyzing .analyze-btn-content {
-            opacity: 0;
-        }
-
-        .analyze-canvas {
-            position: absolute;
-            inset: -1px;
-            width: calc(100% + 2px);
-            height: calc(100% + 2px);
-            pointer-events: none;
+            opacity: 0.4;
         }
     `;
 
@@ -407,7 +399,6 @@ export class AssistantView extends LitElement {
         this.onSendText = () => {};
         this.statusText = '';
         this.isAnalyzing = false;
-        this._animFrame = null;
         this._model = '';
         this._memoryTurns = null; // null until the backend reports memory
         this._lastQuestion = '';
@@ -622,7 +613,6 @@ export class AssistantView extends LitElement {
 
     disconnectedCallback() {
         super.disconnectedCallback();
-        this._stopWaveformAnimation();
 
         if (window.require) {
             const { ipcRenderer } = window.require('electron');
@@ -660,143 +650,6 @@ export class AssistantView extends LitElement {
         }
     }
 
-    _startWaveformAnimation() {
-        const canvas = this.shadowRoot.querySelector('.analyze-canvas');
-        if (!canvas) return;
-        const ctx = canvas.getContext('2d');
-        const dpr = window.devicePixelRatio || 1;
-
-        const rect = canvas.getBoundingClientRect();
-        canvas.width = rect.width * dpr;
-        canvas.height = rect.height * dpr;
-        ctx.scale(dpr, dpr);
-
-        const dangerColor = getComputedStyle(this).getPropertyValue('--danger').trim() || '#EF4444';
-        const startTime = performance.now();
-        const FADE_IN = 0.5; // seconds
-        const PARTICLE_SPREAD = 4; // px inward from border
-        const PARTICLE_COUNT = 250;
-
-        // Pill perimeter helpers
-        const w = rect.width;
-        const h = rect.height;
-        const r = h / 2; // pill radius = half height
-        const straightLen = w - 2 * r;
-        const arcLen = Math.PI * r;
-        const perimeter = 2 * straightLen + 2 * arcLen;
-
-        // Given a distance along the perimeter, return {x, y, nx, ny} (position + inward normal)
-        const pointOnPerimeter = d => {
-            d = ((d % perimeter) + perimeter) % perimeter;
-            // Top straight: left to right
-            if (d < straightLen) {
-                return { x: r + d, y: 0, nx: 0, ny: 1 };
-            }
-            d -= straightLen;
-            // Right arc
-            if (d < arcLen) {
-                const angle = -Math.PI / 2 + (d / arcLen) * Math.PI;
-                return {
-                    x: w - r + Math.cos(angle) * r,
-                    y: r + Math.sin(angle) * r,
-                    nx: -Math.cos(angle),
-                    ny: -Math.sin(angle),
-                };
-            }
-            d -= arcLen;
-            // Bottom straight: right to left
-            if (d < straightLen) {
-                return { x: w - r - d, y: h, nx: 0, ny: -1 };
-            }
-            d -= straightLen;
-            // Left arc
-            const angle = Math.PI / 2 + (d / arcLen) * Math.PI;
-            return {
-                x: r + Math.cos(angle) * r,
-                y: r + Math.sin(angle) * r,
-                nx: -Math.cos(angle),
-                ny: -Math.sin(angle),
-            };
-        };
-
-        // Pre-seed random offsets for stable particles
-        const seeds = [];
-        for (let i = 0; i < PARTICLE_COUNT; i++) {
-            seeds.push({ pos: Math.random(), drift: Math.random(), depthSeed: Math.random() });
-        }
-
-        const draw = now => {
-            const elapsed = (now - startTime) / 1000;
-            const fade = Math.min(1, elapsed / FADE_IN);
-
-            ctx.clearRect(0, 0, w, h);
-
-            // ── Particle border ──
-            ctx.fillStyle = dangerColor;
-            for (let i = 0; i < PARTICLE_COUNT; i++) {
-                const s = seeds[i];
-                const along = (s.pos + s.drift * elapsed * 0.03) * perimeter;
-                const depth = s.depthSeed * PARTICLE_SPREAD;
-                const density = 1 - depth / PARTICLE_SPREAD;
-
-                if (Math.random() > density) continue;
-
-                const p = pointOnPerimeter(along);
-                const px = p.x + p.nx * depth;
-                const py = p.y + p.ny * depth;
-                const size = 0.8 + density * 0.6;
-
-                ctx.globalAlpha = fade * density * 0.85;
-                ctx.beginPath();
-                ctx.arc(px, py, size, 0, Math.PI * 2);
-                ctx.fill();
-            }
-
-            // ── Waveform ──
-            const midY = h / 2;
-            const waves = [
-                { freq: 3, amp: 0.35, speed: 2.5, opacity: 0.9, width: 1.8 },
-                { freq: 5, amp: 0.2, speed: 3.5, opacity: 0.5, width: 1.2 },
-                { freq: 7, amp: 0.12, speed: 5, opacity: 0.3, width: 0.8 },
-            ];
-
-            for (const wave of waves) {
-                ctx.beginPath();
-                ctx.strokeStyle = dangerColor;
-                ctx.globalAlpha = wave.opacity * fade;
-                ctx.lineWidth = wave.width;
-                ctx.lineCap = 'round';
-                ctx.lineJoin = 'round';
-
-                for (let x = 0; x <= w; x++) {
-                    const norm = x / w;
-                    const envelope = Math.sin(norm * Math.PI);
-                    const y = midY + Math.sin(norm * Math.PI * 2 * wave.freq + elapsed * wave.speed) * (midY * wave.amp) * envelope;
-                    if (x === 0) ctx.moveTo(x, y);
-                    else ctx.lineTo(x, y);
-                }
-                ctx.stroke();
-            }
-
-            ctx.globalAlpha = 1;
-            this._animFrame = requestAnimationFrame(draw);
-        };
-
-        this._animFrame = requestAnimationFrame(draw);
-    }
-
-    _stopWaveformAnimation() {
-        if (this._animFrame) {
-            cancelAnimationFrame(this._animFrame);
-            this._animFrame = null;
-        }
-        const canvas = this.shadowRoot.querySelector('.analyze-canvas');
-        if (canvas) {
-            const ctx = canvas.getContext('2d');
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-        }
-    }
-
     scrollToBottom() {
         setTimeout(() => {
             const container = this.shadowRoot.querySelector('.response-container');
@@ -823,14 +676,6 @@ export class AssistantView extends LitElement {
                 this._lastScrollTop = 0;
             } else if (onLatest && this._stickToBottom) {
                 this.scrollToBottom();
-            }
-        }
-
-        if (changedProperties.has('isAnalyzing')) {
-            if (this.isAnalyzing) {
-                this._startWaveformAnimation();
-            } else {
-                this._stopWaveformAnimation();
             }
         }
 
@@ -922,7 +767,6 @@ export class AssistantView extends LitElement {
                     <input type="text" id="textInput" placeholder="Type a message..." @keydown=${this.handleTextKeydown} />
                 </div>
                 <button class="analyze-btn ${this.isAnalyzing ? 'analyzing' : ''}" @click=${this.handleScreenAnswer}>
-                    <canvas class="analyze-canvas"></canvas>
                     <span class="analyze-btn-content">
                         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24">
                             <path

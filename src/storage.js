@@ -7,7 +7,6 @@ const CONFIG_VERSION = 1;
 // Default values
 const DEFAULT_CONFIG = {
     configVersion: CONFIG_VERSION,
-    onboarded: false,
     layout: 'normal',
     geminiLiveModel: 'gemini-3.1-flash-live-preview',
     groqModel: 'qwen/qwen3.6-27b',
@@ -31,7 +30,6 @@ const DEFAULT_PREFERENCES = {
     advancedMode: false,
     audioMode: 'speaker_only',
     fontSize: 'medium',
-    backgroundTransparency: 0.8,
     googleSearchEnabled: false,
     localLlmModel: 'unsloth/Qwen3.5-4B-GGUF:Q4_K_M',
     whisperModel: 'tiny.en',

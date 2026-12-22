@@ -80,7 +80,10 @@ export class HelpView extends LitElement {
                 color: var(--text-primary);
                 font-size: var(--font-size-sm);
                 cursor: pointer;
-                transition: border-color var(--transition), color var(--transition), background var(--transition);
+                transition:
+                    border-color var(--transition),
+                    color var(--transition),
+                    background var(--transition);
             }
 
             .link-button:hover {
@@ -94,7 +97,6 @@ export class HelpView extends LitElement {
                     grid-template-columns: 1fr;
                 }
             }
-
         `,
     ];
 
@@ -125,12 +127,6 @@ export class HelpView extends LitElement {
     getDefaultKeybinds() {
         const isMac = cheatingDaddy.isMacOS || navigator.platform.includes('Mac');
         return {
-            moveUp: isMac ? 'Alt+Up' : 'Ctrl+Up',
-            moveDown: isMac ? 'Alt+Down' : 'Ctrl+Down',
-            moveLeft: isMac ? 'Alt+Left' : 'Ctrl+Left',
-            moveRight: isMac ? 'Alt+Right' : 'Ctrl+Right',
-            toggleVisibility: isMac ? 'Cmd+\\' : 'Ctrl+\\',
-            toggleClickThrough: isMac ? 'Cmd+M' : 'Ctrl+M',
             nextStep: isMac ? 'Cmd+Enter' : 'Ctrl+Enter',
             previousResponse: isMac ? 'Cmd+[' : 'Ctrl+[',
             nextResponse: isMac ? 'Cmd+]' : 'Ctrl+]',
@@ -149,12 +145,6 @@ export class HelpView extends LitElement {
 
     render() {
         const shortcutRows = [
-            ['Move Window Up', this.keybinds.moveUp],
-            ['Move Window Down', this.keybinds.moveDown],
-            ['Move Window Left', this.keybinds.moveLeft],
-            ['Move Window Right', this.keybinds.moveRight],
-            ['Toggle Visibility', this.keybinds.toggleVisibility],
-            ['Toggle Click-through', this.keybinds.toggleClickThrough],
             ['Ask Next Step', this.keybinds.nextStep],
             ['Previous Response', this.keybinds.previousResponse],
             ['Next Response', this.keybinds.nextResponse],
@@ -170,24 +160,30 @@ export class HelpView extends LitElement {
                     <section class="surface">
                         <div class="surface-title">About Discussant</div>
                         <p class="about-text">
-                            Discussant is a fork of Cheating Daddy by sohzm, licensed under GPL-3.0. Upstream source, license and credits are
-                            linked below.
+                            Discussant is a fork of Cheating Daddy by sohzm, licensed under GPL-3.0. Upstream source, license and credits are linked
+                            below.
                         </p>
                         <div class="link-row">
-                            <button class="link-button" @click=${() => this._open('https://github.com/sohzm/cheating-daddy')}>Upstream: sohzm/cheating-daddy</button>
-                            <button class="link-button" @click=${() => this._open('https://www.gnu.org/licenses/gpl-3.0.html')}>GPL-3.0 license</button>
+                            <button class="link-button" @click=${() => this._open('https://github.com/sohzm/cheating-daddy')}>
+                                Upstream: sohzm/cheating-daddy
+                            </button>
+                            <button class="link-button" @click=${() => this._open('https://www.gnu.org/licenses/gpl-3.0.html')}>
+                                GPL-3.0 license
+                            </button>
                         </div>
                     </section>
 
                     <section class="surface">
                         <div class="surface-title">Keyboard Shortcuts</div>
                         <div class="shortcut-grid">
-                            ${shortcutRows.map(([label, keys]) => html`
-                                <div class="shortcut-row">
-                                    <span class="shortcut-label">${label}</span>
-                                    <span class="shortcut-keys">${this._formatKeybind(keys)}</span>
-                                </div>
-                            `)}
+                            ${shortcutRows.map(
+                                ([label, keys]) => html`
+                                    <div class="shortcut-row">
+                                        <span class="shortcut-label">${label}</span>
+                                        <span class="shortcut-keys">${this._formatKeybind(keys)}</span>
+                                    </div>
+                                `
+                            )}
                         </div>
                     </section>
                 </div>
