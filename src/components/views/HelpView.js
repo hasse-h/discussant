@@ -59,6 +59,13 @@ export class HelpView extends LitElement {
                 background: var(--bg-elevated);
             }
 
+            .about-text {
+                margin: 0 0 var(--space-sm) 0;
+                font-size: var(--font-size-sm);
+                color: var(--text-secondary);
+                line-height: 1.5;
+            }
+
             .link-row {
                 display: flex;
                 flex-wrap: wrap;
@@ -161,11 +168,14 @@ export class HelpView extends LitElement {
                     <div class="page-title">Help</div>
 
                     <section class="surface">
-                        <div class="surface-title">Support</div>
+                        <div class="surface-title">About Discussant</div>
+                        <p class="about-text">
+                            Discussant is a fork of Cheating Daddy by sohzm, licensed under GPL-3.0. Upstream source, license and credits are
+                            linked below.
+                        </p>
                         <div class="link-row">
-                            <button class="link-button" @click=${() => this._open('https://cheatingdaddy.com')}>Website</button>
-                            <button class="link-button" @click=${() => this._open('https://github.com/sohzm/cheating-daddy')}>GitHub</button>
-                            <button class="link-button" @click=${() => this._open('https://discord.gg/GCBdubnXfJ')}>Discord</button>
+                            <button class="link-button" @click=${() => this._open('https://github.com/sohzm/cheating-daddy')}>Upstream: sohzm/cheating-daddy</button>
+                            <button class="link-button" @click=${() => this._open('https://www.gnu.org/licenses/gpl-3.0.html')}>GPL-3.0 license</button>
                         </div>
                     </section>
 

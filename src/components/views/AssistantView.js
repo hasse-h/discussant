@@ -13,6 +13,115 @@ export class AssistantView extends LitElement {
             cursor: default;
         }
 
+        /* ── Status bar ── */
+
+        .status-bar {
+            display: flex;
+            align-items: center;
+            gap: var(--space-sm);
+            padding: 6px var(--space-md);
+            border-bottom: 1px solid var(--border);
+            background: var(--bg-app);
+            font-size: var(--font-size-xs);
+            color: var(--text-secondary);
+            font-family: var(--font-mono);
+            white-space: nowrap;
+        }
+
+        .live-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: var(--text-muted);
+            flex-shrink: 0;
+        }
+
+        .live-dot.on {
+            background: #22c55e;
+            box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.25);
+        }
+
+        .live-dot.err {
+            background: var(--danger, #ef4444);
+        }
+
+        .badge {
+            border: 1px solid var(--border);
+            border-radius: 999px;
+            padding: 1px 8px;
+            color: var(--text-primary);
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .spacer {
+            flex: 1;
+        }
+
+        /* ── Latest question ── */
+
+        .question {
+            padding: var(--space-sm) var(--space-md);
+            border-bottom: 1px solid var(--border);
+            background: var(--bg-surface);
+        }
+
+        .question-label {
+            font-size: var(--font-size-xs);
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: var(--text-muted);
+            margin-bottom: 2px;
+        }
+
+        .question-text {
+            font-size: 1.05em;
+            font-weight: var(--font-weight-semibold);
+            color: var(--text-primary);
+            line-height: 1.35;
+            user-select: text;
+            cursor: text;
+        }
+
+        /* ── Action bar ── */
+
+        .action-bar {
+            display: flex;
+            align-items: center;
+            gap: 2px;
+            padding: var(--space-xs) var(--space-md);
+            border-top: 1px solid var(--border);
+            background: var(--bg-app);
+        }
+
+        .action-btn {
+            background: none;
+            border: 1px solid transparent;
+            color: var(--text-secondary);
+            cursor: pointer;
+            padding: 3px 8px;
+            border-radius: var(--radius-sm);
+            font-size: var(--font-size-xs);
+            font-family: var(--font);
+            transition:
+                color var(--transition),
+                border-color var(--transition);
+        }
+
+        .action-btn:hover:not(:disabled) {
+            color: var(--text-primary);
+            border-color: var(--border);
+        }
+
+        .action-btn:disabled {
+            opacity: 0.3;
+            cursor: default;
+        }
+
+        .action-btn.danger:hover:not(:disabled) {
+            color: var(--danger, #ef4444);
+        }
+
         /* ── Response area ── */
 
         .response-container {
@@ -22,6 +131,8 @@ export class AssistantView extends LitElement {
             line-height: var(--line-height);
             background: var(--bg-app);
             padding: var(--space-sm) var(--space-md);
+            font-weight: 500;
+            letter-spacing: 0.005em;
             scroll-behavior: smooth;
             user-select: text;
             cursor: text;
@@ -54,12 +165,22 @@ export class AssistantView extends LitElement {
             font-weight: var(--font-weight-semibold);
         }
 
-        .response-container h1 { font-size: 1.5em; }
-        .response-container h2 { font-size: 1.3em; }
-        .response-container h3 { font-size: 1.15em; }
-        .response-container h4 { font-size: 1.05em; }
+        .response-container h1 {
+            font-size: 1.5em;
+        }
+        .response-container h2 {
+            font-size: 1.3em;
+        }
+        .response-container h3 {
+            font-size: 1.15em;
+        }
+        .response-container h4 {
+            font-size: 1.05em;
+        }
         .response-container h5,
-        .response-container h6 { font-size: 1em; }
+        .response-container h6 {
+            font-size: 1em;
+        }
 
         .response-container p {
             margin: 0.6em 0;
@@ -159,45 +280,6 @@ export class AssistantView extends LitElement {
             background: #444444;
         }
 
-        /* ── Response navigation strip ── */
-
-        .response-nav {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: var(--space-sm);
-            padding: var(--space-xs) var(--space-md);
-            border-top: 1px solid var(--border);
-            background: var(--bg-app);
-        }
-
-        .nav-btn {
-            background: none;
-            border: none;
-            color: var(--text-muted);
-            cursor: pointer;
-            padding: var(--space-xs);
-            border-radius: var(--radius-sm);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            transition: color var(--transition);
-        }
-
-        .nav-btn:hover:not(:disabled) {
-            color: var(--text-primary);
-        }
-
-        .nav-btn:disabled {
-            opacity: 0.25;
-            cursor: default;
-        }
-
-        .nav-btn svg {
-            width: 14px;
-            height: 14px;
-        }
-
         .response-counter {
             font-size: var(--font-size-xs);
             color: var(--text-muted);
@@ -263,7 +345,9 @@ export class AssistantView extends LitElement {
             display: flex;
             align-items: center;
             gap: 4px;
-            transition: border-color 0.4s ease, background var(--transition);
+            transition:
+                border-color 0.4s ease,
+                background var(--transition);
             flex-shrink: 0;
             overflow: hidden;
         }
@@ -306,21 +390,99 @@ export class AssistantView extends LitElement {
         selectedProfile: { type: String },
         onSendText: { type: Function },
         shouldAnimateResponse: { type: Boolean },
+        statusText: { type: String },
         isAnalyzing: { type: Boolean, state: true },
+        _model: { state: true },
+        _memoryTurns: { state: true },
+        _lastQuestion: { state: true },
+        _copied: { state: true },
     };
 
     constructor() {
         super();
         this.responses = [];
         this.currentResponseIndex = -1;
-        this.selectedProfile = 'interview';
+        this.selectedProfile = 'discussant';
         this.onSendText = () => {};
+        this.statusText = '';
         this.isAnalyzing = false;
         this._animFrame = null;
+        this._model = '';
+        this._memoryTurns = null; // null until the backend reports memory
+        this._lastQuestion = '';
+        this._copied = false;
+        this._stickToBottom = true;
+        this._lastScrollTop = 0;
+        this._loadModel();
+    }
+
+    async _loadModel() {
+        try {
+            const [prefs, config] = await Promise.all([cheatingDaddy.storage.getPreferences(), cheatingDaddy.storage.getConfig()]);
+            const mode = prefs.providerMode || 'vertex';
+            this._model =
+                mode === 'vertex'
+                    ? prefs.vertexModel || 'gemini-3.8-live'
+                    : mode === 'local'
+                      ? prefs.localLlmModel || ''
+                      : config.geminiLiveModel || '';
+        } catch (e) {
+            // badge stays empty
+        }
+    }
+
+    _applyMemory(data) {
+        if (!data || typeof data !== 'object') return;
+        if (Number.isFinite(data.turnCount)) this._memoryTurns = data.turnCount;
+        if (typeof data.lastQuestion === 'string') this._lastQuestion = data.lastQuestion;
+    }
+
+    async _clearMemory() {
+        if (!window.require) return;
+        if (!window.confirm('Clear discussion memory? Discussant will forget everything said so far in this meeting.')) return;
+        try {
+            await window.require('electron').ipcRenderer.invoke('discussion-memory:clear');
+            this._memoryTurns = 0;
+            this._lastQuestion = '';
+        } catch (e) {
+            console.error('Failed to clear discussion memory:', e);
+        }
+    }
+
+    async _copyAnswer() {
+        const text = this.responses[this.currentResponseIndex];
+        if (!text) return;
+        try {
+            await navigator.clipboard.writeText(text);
+            this._copied = true;
+            setTimeout(() => (this._copied = false), 1200);
+        } catch (e) {
+            console.error('Copy failed:', e);
+        }
+    }
+
+    jumpToLatest() {
+        if (this.responses.length === 0) return;
+        this._stickToBottom = true;
+        if (this.currentResponseIndex !== this.responses.length - 1) {
+            this.currentResponseIndex = this.responses.length - 1;
+            this.dispatchEvent(new CustomEvent('response-index-changed', { detail: { index: this.currentResponseIndex } }));
+        }
+        this.scrollToBottom();
+    }
+
+    _onScroll(e) {
+        const el = e.target;
+        const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+        // Only an upward scroll pauses auto-scroll; programmatic smooth scrolling only moves down.
+        if (el.scrollTop < this._lastScrollTop - 2 && !atBottom) this._stickToBottom = false;
+        else if (atBottom) this._stickToBottom = true;
+        this._lastScrollTop = el.scrollTop;
     }
 
     getProfileNames() {
         return {
+            discussant: 'Meeting Q&A',
             interview: 'Job Interview',
             sales: 'Sales Call',
             meeting: 'Business Meeting',
@@ -439,6 +601,14 @@ export class AssistantView extends LitElement {
             ipcRenderer.on('navigate-next-response', this.handleNextResponse);
             ipcRenderer.on('scroll-response-up', this.handleScrollUp);
             ipcRenderer.on('scroll-response-down', this.handleScrollDown);
+
+            this.handleMemoryUpdate = (_, data) => this._applyMemory(data);
+            ipcRenderer.on('discussion-memory-update', this.handleMemoryUpdate);
+            // Snapshot for when the view mounts mid-meeting; ignored if the backend lacks the handler.
+            ipcRenderer
+                .invoke('discussion-memory:get')
+                .then(snap => this._applyMemory(snap && { turnCount: snap.turnCount, lastQuestion: snap.lastQuestion }))
+                .catch(() => {});
         }
     }
 
@@ -452,6 +622,7 @@ export class AssistantView extends LitElement {
             if (this.handleNextResponse) ipcRenderer.removeListener('navigate-next-response', this.handleNextResponse);
             if (this.handleScrollUp) ipcRenderer.removeListener('scroll-response-up', this.handleScrollUp);
             if (this.handleScrollDown) ipcRenderer.removeListener('scroll-response-down', this.handleScrollDown);
+            if (this.handleMemoryUpdate) ipcRenderer.removeListener('discussion-memory-update', this.handleMemoryUpdate);
         }
     }
 
@@ -506,7 +677,7 @@ export class AssistantView extends LitElement {
         const perimeter = 2 * straightLen + 2 * arcLen;
 
         // Given a distance along the perimeter, return {x, y, nx, ny} (position + inward normal)
-        const pointOnPerimeter = (d) => {
+        const pointOnPerimeter = d => {
             d = ((d % perimeter) + perimeter) % perimeter;
             // Top straight: left to right
             if (d < straightLen) {
@@ -545,7 +716,7 @@ export class AssistantView extends LitElement {
             seeds.push({ pos: Math.random(), drift: Math.random(), depthSeed: Math.random() });
         }
 
-        const draw = (now) => {
+        const draw = now => {
             const elapsed = (now - startTime) / 1000;
             const fade = Math.min(1, elapsed / FADE_IN);
 
@@ -634,7 +805,16 @@ export class AssistantView extends LitElement {
     updated(changedProperties) {
         super.updated(changedProperties);
         if (changedProperties.has('responses') || changedProperties.has('currentResponseIndex')) {
+            const indexChanged = changedProperties.has('currentResponseIndex');
             this.updateResponseContent();
+            const container = this.shadowRoot.querySelector('#responseContainer');
+            const onLatest = this.currentResponseIndex === this.responses.length - 1;
+            if (container && indexChanged && !onLatest) {
+                container.scrollTop = 0;
+                this._lastScrollTop = 0;
+            } else if (onLatest && this._stickToBottom) {
+                this.scrollToBottom();
+            }
         }
 
         if (changedProperties.has('isAnalyzing')) {
@@ -664,42 +844,86 @@ export class AssistantView extends LitElement {
         }
     }
 
+    _renderStatusBar() {
+        const status = (this.statusText || '').toLowerCase();
+        const isErr = status.includes('error');
+        const isLive = !isErr && status.includes('live');
+        const label = isErr ? 'Error' : isLive ? 'Live' : this.statusText || 'Connecting';
+        return html`
+            <div class="status-bar" role="status" aria-live="polite">
+                <span class="live-dot ${isLive ? 'on' : isErr ? 'err' : ''}"></span>
+                <span>${label}</span>
+                ${this._model ? html`<span class="badge" title="Active model">${this._model}</span>` : ''}
+                <span class="spacer"></span>
+                <span title="Turns kept in discussion memory">Memory: ${this._memoryTurns === null ? '–' : `${this._memoryTurns} turns`}</span>
+            </div>
+        `;
+    }
+
     render() {
-        const hasMultipleResponses = this.responses.length > 1;
+        const count = this.responses.length;
+        const idx = this.currentResponseIndex;
+        const hasResponse = count > 0 && idx >= 0;
 
         return html`
-            <div class="response-container" id="responseContainer"></div>
+            ${this._renderStatusBar()}
+            ${
+                this._lastQuestion
+                    ? html`
+                          <div class="question">
+                              <div class="question-label">They asked</div>
+                              <div class="question-text">${this._lastQuestion}</div>
+                          </div>
+                      `
+                    : ''
+            }
 
-            ${hasMultipleResponses ? html`
-                <div class="response-nav">
-                    <button class="nav-btn" @click=${this.navigateToPreviousResponse} ?disabled=${this.currentResponseIndex <= 0} title="Previous response">
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
-                            <path fill-rule="evenodd" d="M11.78 5.22a.75.75 0 0 1 0 1.06L8.06 10l3.72 3.72a.75.75 0 1 1-1.06 1.06l-4.25-4.25a.75.75 0 0 1 0-1.06l4.25-4.25a.75.75 0 0 1 1.06 0Z" clip-rule="evenodd" />
-                        </svg>
-                    </button>
-                    <span class="response-counter">${this.currentResponseIndex + 1} of ${this.responses.length}</span>
-                    <button class="nav-btn" @click=${this.navigateToNextResponse} ?disabled=${this.currentResponseIndex >= this.responses.length - 1} title="Next response">
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
-                            <path fill-rule="evenodd" d="M8.22 5.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L11.94 10 8.22 6.28a.75.75 0 0 1 0-1.06Z" clip-rule="evenodd" />
-                        </svg>
-                    </button>
-                </div>
-            ` : ''}
+            <div class="response-container" id="responseContainer" @scroll=${this._onScroll}></div>
+
+            <div class="action-bar">
+                <button class="action-btn" @click=${this._copyAnswer} ?disabled=${!hasResponse} title="Copy answer">
+                    ${this._copied ? 'Copied' : 'Copy'}
+                </button>
+                <button
+                    class="action-btn"
+                    @click=${this.navigateToPreviousResponse}
+                    ?disabled=${idx <= 0}
+                    title="Previous answer"
+                    aria-label="Previous answer"
+                >
+                    &#8249; Prev
+                </button>
+                <span class="response-counter">${hasResponse ? `${idx + 1}/${count}` : '0/0'}</span>
+                <button
+                    class="action-btn"
+                    @click=${this.navigateToNextResponse}
+                    ?disabled=${idx >= count - 1}
+                    title="Next answer"
+                    aria-label="Next answer"
+                >
+                    Next &#8250;
+                </button>
+                <button class="action-btn" @click=${this.jumpToLatest} ?disabled=${!hasResponse} title="Jump to latest answer">Latest</button>
+                <span class="spacer"></span>
+                <button class="action-btn danger" @click=${this._clearMemory} title="Clear discussion memory">Reset memory</button>
+            </div>
 
             <div class="input-bar">
                 <div class="input-bar-inner">
-                    <input
-                        type="text"
-                        id="textInput"
-                        placeholder="Type a message..."
-                        @keydown=${this.handleTextKeydown}
-                    />
+                    <input type="text" id="textInput" placeholder="Type a message..." @keydown=${this.handleTextKeydown} />
                 </div>
                 <button class="analyze-btn ${this.isAnalyzing ? 'analyzing' : ''}" @click=${this.handleScreenAnswer}>
                     <canvas class="analyze-canvas"></canvas>
                     <span class="analyze-btn-content">
                         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24">
-                            <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 3v7h6l-8 11v-7H5z" />
+                            <path
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                stroke-width="2"
+                                d="M13 3v7h6l-8 11v-7H5z"
+                            />
                         </svg>
                         Analyze Screen
                     </span>
