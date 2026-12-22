@@ -167,14 +167,6 @@ export class MainView extends LitElement {
             font-size: 12px;
         }
 
-        .start-button.disabled {
-            opacity: 0.5;
-            cursor: not-allowed;
-        }
-
-        .start-button.disabled:hover {
-            opacity: 0.5;
-        }
 
         .shortcut-hint {
             display: inline-flex;

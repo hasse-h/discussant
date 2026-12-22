@@ -78,18 +78,33 @@ function truncate(text, max) {
 }
 
 function stripHtml(html) {
-    const named = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+    const named = {
+        amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
+        mdash: "—", ndash: "–", hellip: "…", middot: "·", bull: "•",
+        euro: "€", pound: "£", copy: "©", trade: "™",
+        lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”",
+        times: "×", divide: "÷", plusmn: "±", minus: "−",
+        le: "≤", ge: "≥", ne: "≠", approx: "≈", infin: "∞",
+        rarr: "→", larr: "←", harr: "↔",
+        auml: "ä", ouml: "ö", aring: "å", uuml: "ü", eacute: "é",
+        Auml: "Ä", Ouml: "Ö", Aring: "Å", Uuml: "Ü", Eacute: "É",
+    };
     return html
-        .replace(/<!--([\s\S]*?)-->/g, " ")
+        .replace(/<!--([\s\S]*?)-->/g, "")
         .replace(/<(script|style|noscript|svg|template)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
         .replace(/<(?:br|hr)\b[^>]*\/?>/gi, "\n")
         .replace(/<\/(?:p|div|li|tr|h[1-6]|section|article|header|footer|blockquote|pre)>/gi, "\n")
+        .replace(/<\/?(?:span|strong|b|em|i|u|code|a|mark|small|sub|sup|abbr|cite|kbd|var)\b[^>]*>/gi, "")
         .replace(/<[^>]+>/g, " ")
-        .replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (m, code) => {
+        .replace(/&(#x[0-9a-f]+|#\d+|[a-zA-Z]+);/g, (m, code) => {
+            if (named[code]) return named[code];
             const lc = code.toLowerCase();
             if (named[lc]) return named[lc];
-            const n = lc.startsWith("#x") ? parseInt(lc.slice(2), 16) : parseInt(lc.slice(1), 10);
-            return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : m;
+            if (lc.startsWith("#")) {
+                const n = lc.startsWith("#x") ? parseInt(lc.slice(2), 16) : parseInt(lc.slice(1), 10);
+                return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : m;
+            }
+            return m;
         })
         .replace(/[ \t\f\v]+/g, " ")
         .replace(/ *\n */g, "\n")
