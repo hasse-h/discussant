@@ -3,7 +3,9 @@ if (require('electron-squirrel-startup')) {
 }
 
 const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron');
-const { createWindow, updateKeybinds } = require('./utils/window');
+const fs = require('fs');
+const path = require('path');
+const { createWindow, updateKeybinds, unregisterGlobalShortcuts } = require('./utils/window');
 const { setupGeminiIpcHandlers, stopMacOSAudioCapture, sendToRenderer } = require('./utils/gemini');
 const storage = require('./storage');
 const { registerPrepIpcHandlers } = require('./utils/prepMaterials');
@@ -44,6 +46,10 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
     stopMacOSAudioCapture();
+});
+
+app.on('will-quit', () => {
+    unregisterGlobalShortcuts();
 });
 
 app.on('activate', () => {
@@ -200,6 +206,31 @@ function setupStorageIpcHandlers() {
             return { success: true };
         } catch (error) {
             console.error('Error deleting all sessions:', error);
+            return { success: false, error: error.message };
+        }
+    });
+
+    ipcMain.handle('storage:export-session-markdown', async (event, sessionId) => {
+        try {
+            const session = storage.getSession(sessionId);
+            if (!session) return { success: false, error: 'Session not found' };
+            const markdown = storage.formatSessionMarkdown(session);
+            const defaultName = path.basename(storage.getSessionMarkdownPath(sessionId, session.createdAt));
+            const result = await dialog.showSaveDialog(mainWindow || undefined, {
+                title: 'Export session as Markdown',
+                defaultPath: defaultName,
+                filters: [
+                    { name: 'Markdown', extensions: ['md'] },
+                    { name: 'All Files', extensions: ['*'] },
+                ],
+            });
+            if (result.canceled || !result.filePath) {
+                return { success: true, data: { canceled: true } };
+            }
+            fs.writeFileSync(result.filePath, markdown, 'utf8');
+            return { success: true, data: { canceled: false, filePath: result.filePath } };
+        } catch (error) {
+            console.error('Error exporting session markdown:', error);
             return { success: false, error: error.message };
         }
     });

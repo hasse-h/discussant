@@ -93,6 +93,10 @@ function getHistoryDir() {
     return path.join(getConfigDir(), 'history');
 }
 
+function getHistoryMarkdownDir() {
+    return path.join(getConfigDir(), 'history-md');
+}
+
 // Helper to read JSON file safely. A corrupt file is moved aside to <file>.corrupt.<ts>.bak so only it resets.
 function readJsonFile(filePath, defaultValue) {
     let data;
@@ -131,6 +135,21 @@ function writeJsonFile(filePath, data, mode = 0o644) {
     }
 }
 
+// Helper to write plain text / Markdown files atomically
+function writeTextFileAtomic(filePath, content, mode = 0o644) {
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode });
+        fs.renameSync(tmpPath, filePath);
+        return true;
+    } catch (error) {
+        console.error(`Error writing ${filePath}:`, error.message);
+        fs.rmSync(tmpPath, { force: true });
+        return false;
+    }
+}
+
 function writeCredentialsFile(data) {
     return writeJsonFile(getCredentialsPath(), data, 0o600);
 }
@@ -149,6 +168,7 @@ function resetConfigDir() {
     // Create fresh directory structure
     fs.mkdirSync(configDir, { recursive: true });
     fs.mkdirSync(getHistoryDir(), { recursive: true });
+    fs.mkdirSync(getHistoryMarkdownDir(), { recursive: true });
 
     // Initialize with defaults
     writeJsonFile(getConfigPath(), DEFAULT_CONFIG);
@@ -161,6 +181,7 @@ function resetConfigDir() {
 // Initialize storage - call this on app startup
 function initializeStorage() {
     fs.mkdirSync(getHistoryDir(), { recursive: true });
+    fs.mkdirSync(getHistoryMarkdownDir(), { recursive: true });
 
     // Migrate instead of resetting: keep saved values, fill in new defaults, stamp the current version
     const config = readJsonFile(getConfigPath(), null);
@@ -408,30 +429,193 @@ function getModelForToday() {
 
 // ============ HISTORY ============
 
+function pad2(n) {
+    return String(n).padStart(2, '0');
+}
+
+function formatLocalTimestampForFilename(ts) {
+    const d = new Date(Number.isFinite(ts) ? ts : Date.now());
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}_${pad2(d.getHours())}-${pad2(d.getMinutes())}`;
+}
+
+function formatLocalDateTime(ts) {
+    const d = new Date(Number.isFinite(ts) ? ts : Date.now());
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function formatLocalTimeWithSeconds(ts) {
+    const d = new Date(Number.isFinite(ts) ? ts : Date.now());
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
+function formatDurationMs(ms) {
+    const totalSec = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+    const hours = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    if (hours > 0) return `${hours}h ${mins}m`;
+    if (mins > 0) return `${mins}m ${secs}s`;
+    return `${secs}s`;
+}
+
+function cleanTitleText(raw, maxLen = 60) {
+    const collapsed = String(raw || '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!collapsed) return '';
+    if (collapsed.length <= maxLen) return collapsed;
+    return `${collapsed.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function cleanPrepFileTitle(fileName) {
+    const base = path.basename(String(fileName || ''));
+    const noExt = base.replace(/\.[^.]+$/, '');
+    return cleanTitleText(noExt.replace(/[_-]+/g, ' '), 60);
+}
+
+function deriveSessionTitle(data, existingSession, createdAt, prepFiles, conversationHistory) {
+    if (typeof data?.title === 'string' && data.title.trim()) {
+        return { title: cleanTitleText(data.title, 80), titleSource: 'explicit' };
+    }
+    if (existingSession?.titleSource === 'explicit' && typeof existingSession.title === 'string' && existingSession.title.trim()) {
+        return { title: existingSession.title, titleSource: 'explicit' };
+    }
+    if (Array.isArray(prepFiles) && prepFiles.length > 0) {
+        const fromPrep = cleanPrepFileTitle(prepFiles[0]);
+        if (fromPrep) return { title: fromPrep, titleSource: 'auto' };
+    }
+    if (Array.isArray(conversationHistory)) {
+        const firstQuestion = conversationHistory.find(t => typeof t?.transcription === 'string' && t.transcription.trim());
+        if (firstQuestion) {
+            const fromQ = cleanTitleText(firstQuestion.transcription, 60);
+            if (fromQ) return { title: fromQ, titleSource: 'auto' };
+        }
+    }
+    if (typeof existingSession?.title === 'string' && existingSession.title.trim()) {
+        return { title: existingSession.title, titleSource: existingSession.titleSource || 'auto' };
+    }
+    return { title: formatLocalDateTime(createdAt), titleSource: 'auto' };
+}
+
 function getSessionPath(sessionId) {
     // sessionId comes over IPC; anything but digits could traverse out of the history dir
     if (!/^\d+$/.test(String(sessionId))) throw new Error('Invalid sessionId');
     return path.join(getHistoryDir(), `${sessionId}.json`);
 }
 
-function saveSession(sessionId, data) {
+function getSessionMarkdownPath(sessionId, createdAt) {
+    if (!/^\d+$/.test(String(sessionId))) throw new Error('Invalid sessionId');
+    const ts = Number.isFinite(createdAt) ? createdAt : parseInt(sessionId, 10);
+    return path.join(getHistoryMarkdownDir(), `${formatLocalTimestampForFilename(ts)}_${sessionId}.md`);
+}
+
+function formatSessionMarkdown(sessionData) {
+    const title = sessionData.title || formatLocalDateTime(sessionData.createdAt);
+    const lines = [
+        `# ${title}`,
+        '',
+        `- **Date:** ${formatLocalDateTime(sessionData.createdAt)}`,
+        `- **Profile:** ${sessionData.profile || 'discussant'}`,
+        `- **Duration:** ${formatDurationMs(sessionData.durationMs ?? Math.max(0, (sessionData.lastUpdated || sessionData.createdAt) - sessionData.createdAt))}`,
+    ];
+    if (sessionData.model) {
+        lines.push(`- **Model:** ${sessionData.model}`);
+    }
+    if (Array.isArray(sessionData.prepFiles) && sessionData.prepFiles.length > 0) {
+        lines.push(`- **Prep Files:** ${sessionData.prepFiles.join(', ')}`);
+    }
+    lines.push('', '---', '');
+
+    const history = Array.isArray(sessionData.conversationHistory) ? sessionData.conversationHistory : [];
+    if (history.length > 0) {
+        lines.push('## Conversation', '');
+        for (const turn of history) {
+            const timeLabel = formatLocalTimeWithSeconds(turn.timestamp || sessionData.createdAt);
+            const speaker = turn.speaker || 'Question';
+            if (turn.transcription) {
+                lines.push(`### ${speaker} (${timeLabel})`, '', turn.transcription.trim(), '');
+            } else if (turn.ai_response) {
+                lines.push(`### Turn (${timeLabel})`, '');
+            }
+            if (turn.ai_response) {
+                lines.push('**Answer:**', '', turn.ai_response.trim(), '');
+            }
+        }
+    } else {
+        lines.push('_No conversation turns recorded._', '');
+    }
+
+    const screen = Array.isArray(sessionData.screenAnalysisHistory) ? sessionData.screenAnalysisHistory : [];
+    if (screen.length > 0) {
+        lines.push('---', '', '## Screen Analysis', '');
+        for (const entry of screen) {
+            const timeLabel = formatLocalTimeWithSeconds(entry.timestamp || sessionData.createdAt);
+            lines.push(`### Screen (${timeLabel})`, '');
+            if (entry.prompt) lines.push(`**Prompt:** ${entry.prompt.trim()}`, '');
+            if (entry.response) lines.push(entry.response.trim(), '');
+        }
+    }
+
+    return lines.join('\n').trimEnd() + '\n';
+}
+
+function buildSearchText(data, title) {
+    const parts = [title || '', data.profile || ''];
+    if (Array.isArray(data.prepFiles)) parts.push(...data.prepFiles);
+    if (Array.isArray(data.conversationHistory)) {
+        for (const turn of data.conversationHistory) {
+            if (turn?.transcription) parts.push(turn.transcription);
+            if (turn?.ai_response) parts.push(turn.ai_response);
+        }
+    }
+    if (Array.isArray(data.screenAnalysisHistory)) {
+        for (const entry of data.screenAnalysisHistory) {
+            if (entry?.prompt) parts.push(entry.prompt);
+            if (entry?.response) parts.push(entry.response);
+        }
+    }
+    return parts.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function saveSession(sessionId, data = {}) {
     const sessionPath = getSessionPath(sessionId);
 
     // Load existing session to preserve metadata
     const existingSession = readJsonFile(sessionPath, null);
+    const createdAt = existingSession?.createdAt || parseInt(sessionId, 10);
+    const lastUpdated = Date.now();
+    const durationMs = Math.max(0, lastUpdated - createdAt);
+    const prepFiles = Array.isArray(data.prepFiles)
+        ? data.prepFiles.filter(f => typeof f === 'string' && f.trim())
+        : existingSession?.prepFiles || [];
+    const model = data.model || existingSession?.model || null;
+    const conversationHistory = data.conversationHistory || existingSession?.conversationHistory || [];
+    const screenAnalysisHistory = data.screenAnalysisHistory || existingSession?.screenAnalysisHistory || [];
+    const { title, titleSource } = deriveSessionTitle(data, existingSession, createdAt, prepFiles, conversationHistory);
 
     const sessionData = {
-        sessionId,
-        createdAt: existingSession?.createdAt || parseInt(sessionId),
-        lastUpdated: Date.now(),
+        sessionId: String(sessionId),
+        createdAt,
+        lastUpdated,
+        durationMs,
+        title,
+        titleSource,
+        prepFiles,
+        model,
         // Profile context - set once when session starts
         profile: data.profile || existingSession?.profile || null,
         customPrompt: data.customPrompt || existingSession?.customPrompt || null,
         // Conversation data
-        conversationHistory: data.conversationHistory || existingSession?.conversationHistory || [],
-        screenAnalysisHistory: data.screenAnalysisHistory || existingSession?.screenAnalysisHistory || [],
+        conversationHistory,
+        screenAnalysisHistory,
     };
-    return writeJsonFile(sessionPath, sessionData);
+
+    const jsonOk = writeJsonFile(sessionPath, sessionData);
+    if (jsonOk) {
+        const mdPath = getSessionMarkdownPath(sessionId, createdAt);
+        writeTextFileAtomic(mdPath, formatSessionMarkdown(sessionData));
+    }
+    return jsonOk;
 }
 
 function getSession(sessionId) {
@@ -451,8 +635,8 @@ function getAllSessions() {
             .filter(f => f.endsWith('.json'))
             .sort((a, b) => {
                 // Sort by timestamp descending (newest first)
-                const tsA = parseInt(a.replace('.json', ''));
-                const tsB = parseInt(b.replace('.json', ''));
+                const tsA = parseInt(a.replace('.json', ''), 10);
+                const tsB = parseInt(b.replace('.json', ''), 10);
                 return tsB - tsA;
             });
 
@@ -461,14 +645,24 @@ function getAllSessions() {
                 const sessionId = file.replace('.json', '');
                 const data = readJsonFile(path.join(historyDir, file), null);
                 if (data) {
+                    const createdAt = data.createdAt || parseInt(sessionId, 10);
+                    const lastUpdated = data.lastUpdated || createdAt;
+                    const durationMs = typeof data.durationMs === 'number' ? data.durationMs : Math.max(0, lastUpdated - createdAt);
+                    const prepFiles = Array.isArray(data.prepFiles) ? data.prepFiles : [];
+                    const { title } = deriveSessionTitle({}, data, createdAt, prepFiles, data.conversationHistory);
                     return {
                         sessionId,
-                        createdAt: data.createdAt,
-                        lastUpdated: data.lastUpdated,
+                        createdAt,
+                        lastUpdated,
+                        durationMs,
+                        title,
+                        prepFiles,
+                        model: data.model || null,
                         messageCount: data.conversationHistory?.length || 0,
                         screenAnalysisCount: data.screenAnalysisHistory?.length || 0,
                         profile: data.profile || null,
                         customPrompt: data.customPrompt || null,
+                        searchText: buildSearchText(data, title),
                     };
                 }
                 return null;
@@ -480,26 +674,51 @@ function getAllSessions() {
     }
 }
 
+function deleteSessionMarkdownFiles(sessionId) {
+    const mdDir = getHistoryMarkdownDir();
+    try {
+        if (!fs.existsSync(mdDir)) return;
+        const suffix = `_${sessionId}.md`;
+        const exact = `${sessionId}.md`;
+        for (const file of fs.readdirSync(mdDir)) {
+            if (file.endsWith(suffix) || file === exact) {
+                fs.unlinkSync(path.join(mdDir, file));
+            }
+        }
+    } catch (error) {
+        console.error('Error deleting session markdown:', error.message);
+    }
+}
+
 function deleteSession(sessionId) {
     const sessionPath = getSessionPath(sessionId);
+    let deleted = false;
     try {
         if (fs.existsSync(sessionPath)) {
             fs.unlinkSync(sessionPath);
-            return true;
+            deleted = true;
         }
     } catch (error) {
         console.error('Error deleting session:', error.message);
     }
-    return false;
+    deleteSessionMarkdownFiles(sessionId);
+    return deleted;
 }
 
 function deleteAllSessions() {
     const historyDir = getHistoryDir();
+    const mdDir = getHistoryMarkdownDir();
     try {
         if (fs.existsSync(historyDir)) {
             const files = fs.readdirSync(historyDir).filter(f => f.endsWith('.json'));
             files.forEach(file => {
                 fs.unlinkSync(path.join(historyDir, file));
+            });
+        }
+        if (fs.existsSync(mdDir)) {
+            const mdFiles = fs.readdirSync(mdDir).filter(f => f.endsWith('.md'));
+            mdFiles.forEach(file => {
+                fs.unlinkSync(path.join(mdDir, file));
             });
         }
         return true;
@@ -553,6 +772,9 @@ module.exports = {
     getModelForToday,
 
     // History
+    getHistoryMarkdownDir,
+    getSessionMarkdownPath,
+    formatSessionMarkdown,
     saveSession,
     getSession,
     getAllSessions,

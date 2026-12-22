@@ -15,6 +15,7 @@ function ipc() {
 export class PrepMaterialsPanel extends LitElement {
     static properties = {
         _files: { state: true },
+        _autoPrep: { state: true },
         _notes: { state: true },
         _totalChars: { state: true },
         _dragging: { state: true },
@@ -205,6 +206,49 @@ export class PrepMaterialsPanel extends LitElement {
             color: var(--text-muted);
         }
 
+        .auto-prep-section {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            border-top: 1px solid var(--border);
+            padding-top: var(--space-sm);
+        }
+
+        .auto-prep-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: var(--space-sm);
+        }
+
+        .auto-prep-title {
+            color: var(--text-secondary);
+            font-size: var(--font-size-xs);
+            font-weight: var(--font-weight-semibold);
+            text-transform: uppercase;
+            letter-spacing: 0.4px;
+        }
+
+        .toggle-btn {
+            font-size: 10px;
+            padding: 2px 7px;
+            border-radius: 999px;
+            border: 1px solid var(--border-strong);
+            background: transparent;
+            color: var(--text-muted);
+            flex-shrink: 0;
+        }
+
+        .toggle-btn.active {
+            border-color: var(--accent);
+            color: var(--accent);
+            background: color-mix(in srgb, var(--accent) 12%, transparent);
+        }
+
+        .file.inactive .name {
+            color: var(--text-muted);
+        }
+
         .error {
             display: flex;
             align-items: flex-start;
@@ -222,6 +266,8 @@ export class PrepMaterialsPanel extends LitElement {
     constructor() {
         super();
         this._files = [];
+        this._autoPrep = [];
+        this._onWindowFocus = () => this._refreshAutoPrep();
         this._notes = '';
         this._totalChars = 0;
         this._dragging = false;
@@ -234,10 +280,12 @@ export class PrepMaterialsPanel extends LitElement {
     connectedCallback() {
         super.connectedCallback();
         this._call('prep:get-state');
+        window.addEventListener('focus', this._onWindowFocus);
     }
 
     disconnectedCallback() {
         super.disconnectedCallback();
+        window.removeEventListener('focus', this._onWindowFocus);
         if (this._notesTimer) this._flushNotes();
         clearTimeout(this._errorTimer);
     }
@@ -256,6 +304,7 @@ export class PrepMaterialsPanel extends LitElement {
 
     _applyState(state, { keepNotes = false } = {}) {
         this._files = state.files || [];
+        this._autoPrep = state.autoPrep || [];
         this._totalChars = state.totalChars || 0;
         // Don't clobber what the user is typing with a slightly older saved copy
         if (!keepNotes && !this._notesTimer) this._notes = state.notes || '';
@@ -297,6 +346,18 @@ export class PrepMaterialsPanel extends LitElement {
         clearTimeout(this._notesTimer);
         this._notesTimer = null;
         return this._withBusy(() => this._call('prep:clear-all'));
+    }
+
+    _refreshAutoPrep() {
+        return this._call('prep:list-auto-prep');
+    }
+
+    _toggleAutoPrep(pack) {
+        return this._withBusy(() => this._call('prep:toggle-auto-prep', pack.name, !pack.enabled));
+    }
+
+    _deleteAutoPrep(name) {
+        return this._withBusy(() => this._call('prep:delete-auto-prep', name));
     }
 
     _onNotesInput(e) {
@@ -390,6 +451,42 @@ export class PrepMaterialsPanel extends LitElement {
                                       </li>`
                               )}
                           </ul>`
+                        : ''
+                }
+
+                ${
+                    this._autoPrep.length
+                        ? html`
+                              <div class="auto-prep-section">
+                                  <div class="auto-prep-header">
+                                      <span class="auto-prep-title">Auto-Prep Packs</span>
+                                      <button ?disabled=${this._busy} @click=${this._refreshAutoPrep}>Refresh</button>
+                                  </div>
+                                  <ul class="file-list">
+                                      ${this._autoPrep.map(
+                                          pack => html`
+                                              <li class="file ${pack.enabled ? '' : 'inactive'}">
+                                                  <button
+                                                      class="toggle-btn ${pack.enabled ? 'active' : ''}"
+                                                      ?disabled=${this._busy}
+                                                      @click=${() => this._toggleAutoPrep(pack)}
+                                                  >
+                                                      ${pack.enabled ? 'Active' : 'Off'}
+                                                  </button>
+                                                  <span class="name" title=${pack.name}>${pack.name}</span>
+                                                  <span class="chars">${formatChars(pack.charCount)}</span>
+                                                  <button
+                                                      class="remove"
+                                                      aria-label="Delete ${pack.name}"
+                                                      ?disabled=${this._busy}
+                                                      @click=${() => this._deleteAutoPrep(pack.name)}
+                                                  >
+                                                      ×
+                                                  </button>
+                                              </li>`
+                                      )}
+                                  </ul>
+                              </div>`
                         : ''
                 }
 

@@ -89,3 +89,82 @@ test('version mismatch migrates instead of wiping', () => {
     assert.ok(fs.existsSync(path.join(dir, 'logs', '200.json')));
     assert.ok(fs.existsSync(file('prep-materials.json')));
 });
+
+test('saveSession writes readable Markdown in history-md, derives title, and exposes full-text searchText', () => {
+    const id1 = '1734880000000';
+    storage.saveSession(id1, {
+        profile: 'interview',
+        model: 'gemini-helium',
+        prepFiles: ['zalando_search_brief.md'],
+        conversationHistory: [
+            {
+                timestamp: 1734880005000,
+                transcription: 'Why use InfoNCE loss instead of triplet loss for retrieval?',
+                ai_response: 'InfoNCE compares against **all in-batch negatives** at once, giving smoother gradients.',
+            },
+        ],
+    });
+
+    const mdPath = storage.getSessionMarkdownPath(id1, 1734880000000);
+    assert.ok(fs.existsSync(mdPath), 'Markdown file should exist in history-md');
+    const md = fs.readFileSync(mdPath, 'utf8');
+    assert.match(md, /^# zalando search brief/m);
+    assert.match(md, /\*\*Profile:\*\* interview/);
+    assert.match(md, /\*\*Model:\*\* gemini-helium/);
+    assert.match(md, /\*\*Prep Files:\*\* zalando_search_brief\.md/);
+    assert.match(md, /Why use InfoNCE loss instead of triplet loss/);
+    assert.match(md, /\*\*Answer:\*\*/);
+    assert.match(md, /all in-batch negatives/);
+
+    // No leftover .tmp files in history-md
+    assert.deepEqual(
+        fs.readdirSync(storage.getHistoryMarkdownDir()).filter(f => f.endsWith('.tmp')),
+        []
+    );
+
+    // Title falls back to first question when no explicit title or prepFiles
+    const id2 = '1734880100000';
+    storage.saveSession(id2, {
+        profile: 'discussant',
+        conversationHistory: [
+            {
+                timestamp: 1734880105000,
+                transcription: 'How does reciprocal rank fusion combine lexical and semantic scores?',
+                ai_response: 'RRF sums $1 / (k + r_i)$ across rankers so score calibration is unnecessary.',
+            },
+        ],
+    });
+
+    // Explicit title takes highest precedence
+    const id3 = '1734880200000';
+    storage.saveSession(id3, {
+        title: 'Zalando Final Loop',
+        prepFiles: ['ignored_for_title.md'],
+        conversationHistory: [],
+    });
+
+    const sessions = storage.getAllSessions();
+    const s1 = sessions.find(s => s.sessionId === id1);
+    const s2 = sessions.find(s => s.sessionId === id2);
+    const s3 = sessions.find(s => s.sessionId === id3);
+
+    assert.equal(s1.title, 'zalando search brief');
+    assert.equal(s1.model, 'gemini-helium');
+    assert.deepEqual(s1.prepFiles, ['zalando_search_brief.md']);
+    assert.equal(typeof s1.durationMs, 'number');
+    assert.ok(s1.searchText.includes('infonce'));
+    assert.ok(s1.searchText.includes('in-batch negatives'));
+
+    assert.match(s2.title, /^How does reciprocal rank fusion combine lexical/);
+    assert.ok(s2.searchText.includes('score calibration'));
+
+    assert.equal(s3.title, 'Zalando Final Loop');
+
+    // deleteSession cleans up matching .md file
+    assert.equal(storage.deleteSession(id1), true);
+    assert.equal(fs.existsSync(mdPath), false);
+
+    // deleteAllSessions cleans up remaining .md files too
+    assert.equal(storage.deleteAllSessions(), true);
+    assert.deepEqual(fs.readdirSync(storage.getHistoryMarkdownDir()).filter(f => f.endsWith('.md')), []);
+});

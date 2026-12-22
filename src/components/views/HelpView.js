@@ -127,6 +127,7 @@ export class HelpView extends LitElement {
     getDefaultKeybinds() {
         const isMac = cheatingDaddy.isMacOS || navigator.platform.includes('Mac');
         return {
+            toggleVisibility: isMac ? 'Cmd+\\' : 'Ctrl+\\',
             nextStep: isMac ? 'Cmd+Enter' : 'Ctrl+Enter',
             previousResponse: isMac ? 'Cmd+[' : 'Ctrl+[',
             nextResponse: isMac ? 'Cmd+]' : 'Ctrl+]',
@@ -145,6 +146,7 @@ export class HelpView extends LitElement {
 
     render() {
         const shortcutRows = [
+            ['Hide / Unhide Window', this.keybinds.toggleVisibility],
             ['Ask Next Step', this.keybinds.nextStep],
             ['Previous Response', this.keybinds.previousResponse],
             ['Next Response', this.keybinds.nextResponse],

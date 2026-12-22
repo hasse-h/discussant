@@ -13,6 +13,8 @@ const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const PREVIEW_CHARS = 200;
 const MIN_ITEM_CHARS = 200; // below this much remaining budget a truncated item is a useless stub
 const SUPPORTED_EXTS = ['txt', 'md', 'markdown', 'html', 'htm', 'pdf', 'docx', 'csv', 'json'];
+const AUTO_PREP_EXTS = ['md', 'txt'];
+const AUTO_PREP_ACTIVE_WINDOW_MS = 24 * 60 * 60 * 1000; // auto-enable packs modified within 24h
 
 function getPrepDir() {
     if (process.env.DISCUSSANT_PREP_DIR) return process.env.DISCUSSANT_PREP_DIR;
@@ -22,6 +24,10 @@ function getPrepDir() {
     return path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'discussant-config');
 }
 
+function getAutoPrepDir() {
+    return path.join(getPrepDir(), 'auto-prep');
+}
+
 function getStatePath() {
     return path.join(getPrepDir(), 'prep-materials.json');
 }
@@ -29,10 +35,18 @@ function getStatePath() {
 function readStore() {
     try {
         const data = JSON.parse(fs.readFileSync(getStatePath(), 'utf8'));
-        return { files: Array.isArray(data.files) ? data.files : [], notes: typeof data.notes === 'string' ? data.notes : '' };
+        const autoPrepOverrides =
+            data.autoPrepOverrides && typeof data.autoPrepOverrides === 'object' && !Array.isArray(data.autoPrepOverrides)
+                ? data.autoPrepOverrides
+                : {};
+        return {
+            files: Array.isArray(data.files) ? data.files : [],
+            notes: typeof data.notes === 'string' ? data.notes : '',
+            autoPrepOverrides,
+        };
     } catch (err) {
         if (err.code !== 'ENOENT') console.error('prepMaterials: could not read store, starting empty:', err.message);
-        return { files: [], notes: '' };
+        return { files: [], notes: '', autoPrepOverrides: {} };
     }
 }
 
@@ -175,10 +189,125 @@ async function parseFile(filePath) {
     };
 }
 
+function validateAutoPrepName(name) {
+    if (typeof name !== 'string' || !name.trim() || name.length > 255) throw new Error('Invalid auto-prep filename');
+    if (name.startsWith('.') || name.includes('/') || name.includes('\\') || name.includes('..') || path.basename(name) !== name) {
+        throw new Error('Invalid auto-prep filename');
+    }
+    const ext = path.extname(name).slice(1).toLowerCase();
+    if (!AUTO_PREP_EXTS.includes(ext)) throw new Error(`Unsupported auto-prep file type: .${ext || '(none)'}`);
+    return name;
+}
+
+function readAutoPrepEntries(store = readStore(), now = Date.now()) {
+    const dir = getAutoPrepDir();
+    try {
+        fs.mkdirSync(dir, { recursive: true });
+    } catch (err) {
+        console.error('prepMaterials: could not create auto-prep dir:', err.message);
+        return [];
+    }
+    let dirEntries;
+    try {
+        dirEntries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (err) {
+        console.error('prepMaterials: could not read auto-prep dir:', err.message);
+        return [];
+    }
+
+    const overrides = store?.autoPrepOverrides || {};
+    const items = [];
+    for (const entry of dirEntries) {
+        const name = entry.name;
+        if (!name || name.startsWith('.')) continue;
+        const ext = path.extname(name).slice(1).toLowerCase();
+        if (!AUTO_PREP_EXTS.includes(ext)) continue;
+
+        const fullPath = path.join(dir, name);
+        let stat;
+        try {
+            stat = fs.statSync(fullPath);
+            if (!stat.isFile() || stat.size > MAX_FILE_BYTES) continue;
+        } catch {
+            continue;
+        }
+
+        let raw;
+        try {
+            raw = decodeText(fs.readFileSync(fullPath)).replace(/\u0000/g, '').trim();
+        } catch {
+            continue;
+        }
+        if (!raw) continue;
+
+        const { text, truncated } = truncate(raw, MAX_FILE_CHARS);
+        const isRecent = now - stat.mtimeMs <= AUTO_PREP_ACTIVE_WINDOW_MS;
+        const hasOverride = Object.prototype.hasOwnProperty.call(overrides, name);
+        const enabled = hasOverride ? Boolean(overrides[name]) : isRecent;
+
+        items.push({
+            name,
+            ext,
+            sizeBytes: stat.size,
+            charCount: text.length,
+            truncated,
+            mtimeMs: stat.mtimeMs,
+            modifiedAt: new Date(stat.mtimeMs).toISOString(),
+            isRecent,
+            enabled,
+            preview: text.slice(0, PREVIEW_CHARS),
+            _text: text,
+        });
+    }
+
+    items.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    return items;
+}
+
+function listAutoPrepFiles(now = Date.now()) {
+    return readAutoPrepEntries(readStore(), now).map(({ _text, ...meta }) => meta);
+}
+
+function toggleAutoPrep(name, enabled) {
+    validateAutoPrepName(name);
+    return withStoreLock(() => {
+        const store = readStore();
+        const entries = readAutoPrepEntries(store);
+        const current = entries.find(e => e.name === name);
+        const nextEnabled = typeof enabled === 'boolean' ? enabled : !(current?.enabled ?? false);
+        store.autoPrepOverrides = { ...(store.autoPrepOverrides || {}), [name]: nextEnabled };
+        writeStore(store);
+        return summarize(store);
+    });
+}
+
+function deleteAutoPrep(name) {
+    validateAutoPrepName(name);
+    return withStoreLock(() => {
+        const dir = realpathOrResolve(getAutoPrepDir());
+        const target = path.join(dir, name);
+        const rel = path.relative(dir, realpathOrResolve(target));
+        if (rel.startsWith('..') || path.isAbsolute(rel)) {
+            throw new Error('Invalid auto-prep path');
+        }
+        if (fs.existsSync(target)) {
+            fs.unlinkSync(target);
+        }
+        const store = readStore();
+        if (store.autoPrepOverrides && Object.prototype.hasOwnProperty.call(store.autoPrepOverrides, name)) {
+            delete store.autoPrepOverrides[name];
+            writeStore(store);
+        }
+        return summarize(store);
+    });
+}
+
 function summarize(store) {
     const files = store.files.map(({ text, ...meta }) => ({ ...meta, preview: text.slice(0, PREVIEW_CHARS) }));
-    const totalChars = store.notes.length + store.files.reduce((sum, f) => sum + f.charCount, 0);
-    return { files, notes: store.notes, totalChars };
+    const autoPrep = readAutoPrepEntries(store).map(({ _text, ...meta }) => meta);
+    const autoPrepChars = autoPrep.filter(f => f.enabled).reduce((sum, f) => sum + f.charCount, 0);
+    const totalChars = store.notes.length + store.files.reduce((sum, f) => sum + f.charCount, 0) + autoPrepChars;
+    return { files, notes: store.notes, autoPrep, totalChars };
 }
 
 function getState() {
@@ -219,7 +348,8 @@ function removeFile(id) {
 
 function clearAll() {
     return withStoreLock(() => {
-        const store = { files: [], notes: '' };
+        const existing = readStore();
+        const store = { files: [], notes: '', autoPrepOverrides: existing.autoPrepOverrides || {} };
         writeStore(store);
         return summarize(store);
     });
@@ -239,6 +369,9 @@ function getPrepContextForPrompt() {
     const items = [];
     if (store.notes.trim()) items.push({ name: 'Pre-meeting notes', text: store.notes.trim() });
     for (const f of store.files) items.push({ name: f.name, text: f.text });
+    for (const f of readAutoPrepEntries(store)) {
+        if (f.enabled) items.push({ name: f.name, text: f._text });
+    }
     if (!items.length) return '';
 
     let budget = MAX_TOTAL_CHARS;
@@ -346,13 +479,41 @@ function registerPrepIpcHandlers(ipcMain, dialog) {
             return setNotes(notes);
         })
     );
+
+    ipcMain.handle(
+        'prep:list-auto-prep',
+        wrap(() => getState())
+    );
+
+    ipcMain.handle(
+        'prep:toggle-auto-prep',
+        wrap((name, enabled) => {
+            if (typeof name !== 'string') throw new Error('Expected an auto-prep filename');
+            if (enabled !== undefined && typeof enabled !== 'boolean') throw new Error('Enabled flag must be a boolean');
+            return toggleAutoPrep(name, enabled);
+        })
+    );
+
+    ipcMain.handle(
+        'prep:delete-auto-prep',
+        wrap(name => {
+            if (typeof name !== 'string') throw new Error('Expected an auto-prep filename');
+            return deleteAutoPrep(name);
+        })
+    );
 }
 
 module.exports = {
     MAX_FILE_CHARS,
     MAX_TOTAL_CHARS,
     SUPPORTED_EXTS,
+    AUTO_PREP_ACTIVE_WINDOW_MS,
+    AUTO_PREP_EXTS,
     getPrepDir,
+    getAutoPrepDir,
+    listAutoPrepFiles,
+    toggleAutoPrep,
+    deleteAutoPrep,
     parseFile,
     addFiles,
     removeFile,

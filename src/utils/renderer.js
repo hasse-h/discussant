@@ -80,6 +80,9 @@ const storage = {
     async deleteAllSessions() {
         return ipc.invoke('storage:delete-all-sessions');
     },
+    async exportSessionMarkdown(sessionId) {
+        return ipc.invoke('storage:export-session-markdown', sessionId);
+    },
 
     // Clear all
     async clearAll() {
@@ -401,6 +404,8 @@ ipc.on('save-session-context', async (event, data) => {
         await storage.saveSession(data.sessionId, {
             profile: data.profile,
             customPrompt: data.customPrompt,
+            prepFiles: data.prepFiles,
+            model: data.model,
         });
         console.log('Session context saved:', data.sessionId, 'profile:', data.profile);
     } catch (error) {

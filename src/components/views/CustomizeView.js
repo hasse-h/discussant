@@ -288,6 +288,7 @@ export class CustomizeView extends LitElement {
     getDefaultKeybinds() {
         const isMac = cheatingDaddy.isMacOS || navigator.platform.includes('Mac');
         return {
+            toggleVisibility: isMac ? 'Cmd+\\' : 'Ctrl+\\',
             nextStep: isMac ? 'Cmd+Enter' : 'Ctrl+Enter',
             previousResponse: isMac ? 'Cmd+[' : 'Ctrl+[',
             nextResponse: isMac ? 'Cmd+]' : 'Ctrl+]',
@@ -298,6 +299,7 @@ export class CustomizeView extends LitElement {
 
     getKeybindActions() {
         return [
+            { key: 'toggleVisibility', name: 'Hide / Unhide Window', description: 'Globally hide or show Discussant without stopping listening' },
             { key: 'nextStep', name: 'Ask Next Step', description: 'Take screenshot and ask for next step' },
             { key: 'previousResponse', name: 'Previous Response', description: 'Move to previous AI response' },
             { key: 'nextResponse', name: 'Next Response', description: 'Move to next AI response' },

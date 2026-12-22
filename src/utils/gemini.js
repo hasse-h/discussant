@@ -92,10 +92,35 @@ function initializeNewSession(profile = null, customPrompt = null) {
 
     // Save initial session with profile context
     if (profile) {
+        let prepFiles = [];
+        try {
+            const { getState } = require('./prepMaterials');
+            const prepState = getState();
+            prepFiles = [
+                ...(prepState.files || []).map(f => f.name),
+                ...(prepState.autoPrep || []).filter(f => f.enabled).map(f => f.name),
+            ];
+        } catch {
+            // ignore if prep materials are unavailable
+        }
+        let model = null;
+        try {
+            const prefs = getPreferences();
+            model =
+                prefs.providerMode === 'vertex'
+                    ? prefs.vertexMode === 'live'
+                        ? prefs.vertexModel
+                        : prefs.vertexCascadeModel
+                    : getConfig().geminiLiveModel;
+        } catch {
+            // ignore
+        }
         sendToRenderer('save-session-context', {
             sessionId: currentSessionId,
             profile: profile,
             customPrompt: customPrompt || '',
+            prepFiles,
+            model,
         });
     }
 }

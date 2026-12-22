@@ -1,4 +1,4 @@
-const { app, BrowserWindow, desktopCapturer, dialog, session } = require('electron');
+const { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, session } = require('electron');
 const path = require('node:path');
 const storage = require('../storage');
 const { findShortcutAction } = require('./shortcuts');
@@ -6,8 +6,11 @@ const { findShortcutAction } = require('./shortcuts');
 const DEFAULT_MAIN_WINDOW_SIZE = { width: 1100, height: 800 };
 const MIN_WINDOW_SIZE = { width: 700, height: 320 };
 
-// Shortcuts only fire while a Discussant window is focused (before-input-event), never system-wide.
+// Most shortcuts only fire while a Discussant window is focused (before-input-event);
+// toggleVisibility is registered as a system-wide globalShortcut so hide/unhide works from any app.
 let currentKeybinds = getDefaultKeybinds();
+let mainWindowRef = null;
+let registeredToggleShortcut = null;
 
 function createWindow(sendToRenderer, geminiSessionRef) {
     const mainWindow = new BrowserWindow({
@@ -29,6 +32,11 @@ function createWindow(sendToRenderer, geminiSessionRef) {
             webSecurity: true,
             allowRunningInsecureContent: false,
         },
+    });
+
+    mainWindowRef = mainWindow;
+    mainWindow.on('closed', () => {
+        if (mainWindowRef === mainWindow) mainWindowRef = null;
     });
 
     session.defaultSession.setDisplayMediaRequestHandler(
@@ -56,6 +64,8 @@ function createWindow(sendToRenderer, geminiSessionRef) {
     webContents.on('before-input-event', (event, input) => {
         const action = findShortcutAction(input, currentKeybinds);
         if (!action) return;
+        // Avoid double-toggling when the global shortcut already handles toggleVisibility.
+        if (action === 'toggleVisibility' && registeredToggleShortcut) return;
         event.preventDefault();
         handleShortcutAction(action, mainWindow, sendToRenderer, geminiSessionRef);
     });
@@ -70,6 +80,7 @@ function createWindow(sendToRenderer, geminiSessionRef) {
 function getDefaultKeybinds() {
     const isMac = process.platform === 'darwin';
     return {
+        toggleVisibility: isMac ? 'Cmd+\\' : 'Ctrl+\\',
         nextStep: isMac ? 'Cmd+Enter' : 'Ctrl+Enter',
         previousResponse: isMac ? 'Cmd+[' : 'Ctrl+[',
         nextResponse: isMac ? 'Cmd+]' : 'Ctrl+]',
@@ -79,8 +90,72 @@ function getDefaultKeybinds() {
     };
 }
 
+function toggleWindowVisibility(win = mainWindowRef) {
+    if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return false;
+    if (win.isVisible() && !win.isMinimized()) {
+        // Hide only — audio capture and live transcription keep running in the background.
+        win.hide();
+        return 'hidden';
+    }
+    if (typeof win.isMinimized === 'function' && win.isMinimized()) {
+        win.restore();
+    }
+    win.show();
+    if (typeof win.focus === 'function') win.focus();
+    return 'shown';
+}
+
+function registerGlobalToggleShortcut(accelerator, win = mainWindowRef, shortcutApi = globalShortcut) {
+    if (!shortcutApi || typeof shortcutApi.register !== 'function') return false;
+
+    if (registeredToggleShortcut) {
+        try {
+            shortcutApi.unregister(registeredToggleShortcut);
+        } catch (error) {
+            console.warn(`Failed to unregister previous global shortcut "${registeredToggleShortcut}":`, error.message);
+        }
+        registeredToggleShortcut = null;
+    }
+
+    if (typeof accelerator !== 'string' || !accelerator.trim()) return false;
+
+    try {
+        const ok = shortcutApi.register(accelerator.trim(), () => {
+            toggleWindowVisibility(mainWindowRef || win);
+        });
+        if (!ok) {
+            console.warn(`Global shortcut "${accelerator}" could not be registered (may be in use by another app)`);
+            return false;
+        }
+        registeredToggleShortcut = accelerator.trim();
+        return true;
+    } catch (error) {
+        console.warn(`Invalid global shortcut "${accelerator}":`, error.message);
+        return false;
+    }
+}
+
+function unregisterGlobalShortcuts(shortcutApi = globalShortcut) {
+    if (!shortcutApi) return;
+    if (registeredToggleShortcut && typeof shortcutApi.unregister === 'function') {
+        try {
+            shortcutApi.unregister(registeredToggleShortcut);
+        } catch (error) {
+            console.warn(`Failed to unregister global shortcut "${registeredToggleShortcut}":`, error.message);
+        }
+    }
+    registeredToggleShortcut = null;
+    if (typeof shortcutApi.unregisterAll === 'function') {
+        try {
+            shortcutApi.unregisterAll();
+        } catch (error) {
+            console.warn('Failed to unregister all global shortcuts:', error.message);
+        }
+    }
+}
+
 // Accepts untrusted renderer input: only known actions with short string accelerators are kept.
-function updateKeybinds(newKeybinds) {
+function updateKeybinds(newKeybinds, options = {}) {
     const defaults = getDefaultKeybinds();
     const next = { ...defaults };
     if (newKeybinds && typeof newKeybinds === 'object') {
@@ -90,12 +165,22 @@ function updateKeybinds(newKeybinds) {
         }
     }
     currentKeybinds = next;
+
+    const shortcutApi = options.globalShortcut ?? globalShortcut;
+    const appReady = options.globalShortcut ? true : Boolean(app && typeof app.isReady === 'function' && app.isReady());
+    if (appReady && shortcutApi && typeof shortcutApi.register === 'function') {
+        registerGlobalToggleShortcut(currentKeybinds.toggleVisibility, options.mainWindow ?? mainWindowRef, shortcutApi);
+    }
+
     return currentKeybinds;
 }
 
 function handleShortcutAction(action, mainWindow, sendToRenderer, geminiSessionRef) {
     const isMac = process.platform === 'darwin';
     switch (action) {
+        case 'toggleVisibility':
+            toggleWindowVisibility(mainWindow);
+            break;
         case 'nextStep':
             sendToRenderer('handle-shortcut', isMac ? 'cmd+enter' : 'ctrl+enter');
             break;
@@ -165,4 +250,7 @@ module.exports = {
     createWindow,
     getDefaultKeybinds,
     updateKeybinds,
+    toggleWindowVisibility,
+    registerGlobalToggleShortcut,
+    unregisterGlobalShortcuts,
 };
