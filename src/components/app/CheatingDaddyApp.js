@@ -474,10 +474,12 @@ export class CheatingDaddyApp extends LitElement {
     async handleStart() {
         if (this._starting) return; // Cmd+Enter reaches both the view and the window shortcut
         this._starting = true;
+        this.requestUpdate();
         try {
             await this._start();
         } finally {
             this._starting = false;
+            this.requestUpdate();
         }
     }
 
@@ -568,6 +570,7 @@ export class CheatingDaddyApp extends LitElement {
                 return html`
                     <main-view
                         .onStart=${() => this.handleStart()}
+                        .isInitializing=${Boolean(this._starting)}
                         .startError=${this._startError || ''}
                         .onOpenAiSettings=${() => this.navigate('ai-customize')}
                     ></main-view>

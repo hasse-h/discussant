@@ -125,8 +125,40 @@ export class MainView extends LitElement {
             gap: var(--space-sm);
         }
 
-        .start-button:hover {
+        .start-button {
+            transition: opacity 0.12s ease, transform 0.08s ease;
+        }
+
+        .start-button:hover:not(:disabled) {
             opacity: 0.9;
+        }
+
+        .start-button:active:not(:disabled) {
+            transform: scale(0.985);
+            opacity: 0.85;
+        }
+
+        .start-button:disabled,
+        .start-button.disabled {
+            opacity: 0.78;
+            cursor: wait;
+        }
+
+        .start-spinner {
+            width: 14px;
+            height: 14px;
+            border: 2px solid currentColor;
+            border-right-color: transparent;
+            border-radius: 50%;
+            display: inline-block;
+            animation: start-spin 0.7s linear 60;
+            flex-shrink: 0;
+        }
+
+        @keyframes start-spin {
+            to {
+                transform: rotate(360deg);
+            }
         }
 
         .start-error {
@@ -260,11 +292,13 @@ export class MainView extends LitElement {
             <button
                 class="start-button ${this.isInitializing ? 'disabled' : ''}"
                 ?disabled=${this.isInitializing}
+                aria-busy=${this.isInitializing ? 'true' : 'false'}
                 @click=${() => this._handleStart()}
             >
                 <span class="btn-label">
-                    Start Listening
-                    <span class="shortcut-hint">${isMac ? cmdIcon : ctrlIcon}${enterIcon}</span>
+                    ${this.isInitializing
+                        ? html`<span class="start-spinner" aria-hidden="true"></span>Starting…`
+                        : html`Start Listening <span class="shortcut-hint">${isMac ? cmdIcon : ctrlIcon}${enterIcon}</span>`}
                 </span>
             </button>
         `;
