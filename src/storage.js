@@ -36,8 +36,13 @@ const DEFAULT_PREFERENCES = {
     localLlmModel: 'unsloth/Qwen3.5-4B-GGUF:Q4_K_M',
     whisperModel: 'tiny.en',
     vertexProject: '', // empty = auto-detect from gcloud config
-    vertexLocation: 'eu',
-    vertexModel: 'gemini-3.8-live',
+    vertexMode: 'cascade', // 'cascade' (STT -> frontier LLM) | 'live' (native live audio)
+    vertexLocation: 'global', // answer LLM region; gemini-helium is served from 'global' or 'us'
+    vertexSttLocation: 'us-central1', // region for every Live API session (STT and native live)
+    vertexSttModel: 'gemini-transcribe-live-1',
+    vertexCascadeModel: 'gemini-helium',
+    vertexThinkingLevel: 'MINIMAL',
+    vertexModel: 'gemini-3.8-live', // native live mode model
     vertexAuthMode: 'adc',
     vertexServiceAccountPath: '',
 };

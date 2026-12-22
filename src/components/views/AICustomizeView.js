@@ -1,15 +1,41 @@
 import { html, css, LitElement } from '../../assets/lit-core-2.7.4.min.js';
 import { unifiedPageStyles } from './sharedPageStyles.js';
 
-const VERTEX_LOCATIONS = [
-    { value: 'eu', label: 'Europe multi-region (eu) — Default' },
-    { value: 'us-central1', label: 'US Central (us-central1)' },
-    { value: 'us', label: 'US multi-region (us)' },
-    { value: 'asia-south1', label: 'Asia South (asia-south1)' },
+const VERTEX_MODES = [
+    { value: 'cascade', label: 'Frontier Cascade: live transcription + answer LLM — Default' },
+    { value: 'live', label: 'Native Live audio model' },
 ];
 
+// Answer LLM region (gemini-helium is served from global or us).
+const VERTEX_LOCATIONS = [
+    { value: 'global', label: 'Global (global) — Default' },
+    { value: 'us', label: 'US multi-region (us)' },
+    { value: 'us-central1', label: 'US Central (us-central1)' },
+    { value: 'eu', label: 'Europe multi-region (eu)' },
+];
+
+// Region for Live API sessions: streaming STT in cascade mode, the whole model in native live mode.
+const VERTEX_STT_LOCATIONS = [
+    { value: 'us-central1', label: 'US Central (us-central1) — Default' },
+    { value: 'us', label: 'US multi-region (us)' },
+    { value: 'eu', label: 'Europe multi-region (eu)' },
+];
+
+const VERTEX_CASCADE_MODELS = [
+    { value: 'gemini-helium', label: 'Gemini Helium — Default (1M context)' },
+    { value: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
+    { value: 'gemini-4-neon', label: 'Gemini 4 Neon' },
+];
+
+const VERTEX_STT_MODELS = [
+    { value: 'gemini-transcribe-live-1', label: 'Gemini Transcribe Live 1 — Default' },
+    { value: 'gemini-3.5-transcribe-live', label: 'Gemini 3.5 Transcribe Live' },
+];
+
+const THINKING_LEVELS = ['MINIMAL', 'LOW', 'MEDIUM', 'HIGH', 'XHIGH'];
+
 const VERTEX_MODELS = [
-    { value: 'gemini-3.8-live', label: 'Gemini 3.8 Live — Fastest & Best (GA)' },
+    { value: 'gemini-3.8-live', label: 'Gemini 3.8 Live — Default' },
     { value: 'gemini-live-2.5-flash-native-audio', label: 'Gemini 2.5 Flash Live Native Audio' },
 ];
 
@@ -111,8 +137,7 @@ export class AICustomizeView extends LitElement {
         _provider: { state: true },
         _vertex: { state: true },
         _accessToken: { state: true },
-        _customLocation: { state: true },
-        _customModel: { state: true },
+        _custom: { state: true },
         _busy: { state: true },
         _authStatus: { state: true },
     };
@@ -123,10 +148,20 @@ export class AICustomizeView extends LitElement {
         this.onProfileChange = () => {};
         this._context = '';
         this._provider = 'vertex';
-        this._vertex = { project: '', location: 'eu', model: 'gemini-3.8-live', authMode: 'adc', serviceAccountPath: '' };
+        this._vertex = {
+            project: '',
+            mode: 'cascade',
+            location: 'global',
+            sttLocation: 'us-central1',
+            model: 'gemini-3.8-live',
+            sttModel: 'gemini-transcribe-live-1',
+            cascadeModel: 'gemini-helium',
+            thinkingLevel: 'MINIMAL',
+            authMode: 'adc',
+            serviceAccountPath: '',
+        };
         this._accessToken = '';
-        this._customLocation = false;
-        this._customModel = false;
+        this._custom = {}; // field -> true when "Custom…" is chosen
         this._busy = '';
         this._authStatus = null; // { ok: boolean, message: string }
         this._loadFromStorage();
@@ -144,16 +179,20 @@ export class AICustomizeView extends LitElement {
             ]);
             this._context = prefs.customPrompt || '';
             this._provider = prefs.providerMode && prefs.providerMode !== 'cloud' ? prefs.providerMode : 'vertex';
-            this._vertex = {
-                project: prefs.vertexProject || '',
-                location: prefs.vertexLocation || 'eu',
-                model: prefs.vertexModel || 'gemini-3.8-live',
-                authMode: prefs.vertexAuthMode || 'adc',
-                serviceAccountPath: prefs.vertexServiceAccountPath || '',
-            };
+            const v = this._vertex;
+            for (const field of Object.keys(v)) {
+                const key = 'vertex' + field[0].toUpperCase() + field.slice(1);
+                if (prefs[key]) v[field] = prefs[key];
+            }
+            this._vertex = { ...v };
             this._accessToken = creds.vertexAccessToken || '';
-            this._customLocation = !isPreset(VERTEX_LOCATIONS, this._vertex.location);
-            this._customModel = !isPreset(VERTEX_MODELS, this._vertex.model);
+            this._custom = {
+                location: !isPreset(VERTEX_LOCATIONS, v.location),
+                sttLocation: !isPreset(VERTEX_STT_LOCATIONS, v.sttLocation),
+                model: !isPreset(VERTEX_MODELS, v.model),
+                sttModel: !isPreset(VERTEX_STT_MODELS, v.sttModel),
+                cascadeModel: !isPreset(VERTEX_CASCADE_MODELS, v.cascadeModel),
+            };
         } catch (error) {
             console.error('Error loading AI customize storage:', error);
         }
@@ -173,7 +212,7 @@ export class AICustomizeView extends LitElement {
         await cheatingDaddy.storage.updatePreference('providerMode', val);
     }
 
-    // field: project | location | model | authMode | serviceAccountPath -> pref key vertexProject, ...
+    // field: project | mode | location | ... -> pref key vertexProject, vertexMode, vertexLocation, ...
     async _saveVertex(field, value) {
         this._vertex = { ...this._vertex, [field]: value };
         this._authStatus = null;
@@ -188,13 +227,12 @@ export class AICustomizeView extends LitElement {
         await cheatingDaddy.storage.setCredentials({ ...creds, vertexAccessToken: value });
     }
 
-    _selectPreset(field, flag, value) {
-        if (value === 'custom') {
-            this[flag] = true;
-            return;
-        }
-        this[flag] = false;
+    _selectPreset(field, value) {
+        this._custom = { ...this._custom, [field]: value === 'custom' };
+        if (value === 'custom') return;
         this._saveVertex(field, value);
+        // Helium is tuned for MINIMAL thinking, Hydrogen/Neon for LOW; still editable afterwards.
+        if (field === 'cascadeModel') this._saveVertex('thinkingLevel', /helium/i.test(value) ? 'MINIMAL' : 'LOW');
     }
 
     async _detectDefaults() {
@@ -204,7 +242,7 @@ export class AICustomizeView extends LitElement {
         try {
             const res = (await ipc.invoke('vertex:detect-defaults')) || {};
             const project = res.project || res.projectId;
-            // Location is not taken from gcloud: Discussant defaults to the 'eu' multi-region on purpose.
+            // Locations are not taken from gcloud: Helium needs 'global'/'us' and Live STT its own region.
             if (project) await this._saveVertex('project', project);
             this._authStatus = project
                 ? { ok: true, message: `Detected project ${project} from gcloud.` }
@@ -232,16 +270,17 @@ export class AICustomizeView extends LitElement {
         }
     }
 
-    _renderPresetSelect(field, list, flag, placeholder) {
+    _renderPresetSelect(field, list, placeholder) {
         const value = this._vertex[field];
+        const custom = !!this._custom[field];
         return html`
             <div>
-                <select class="control" .value=${this[flag] ? 'custom' : value} @change=${e => this._selectPreset(field, flag, e.target.value)}>
-                    ${list.map(o => html`<option value=${o.value} ?selected=${!this[flag] && o.value === value}>${o.label}</option>`)}
-                    <option value="custom" ?selected=${this[flag]}>Custom…</option>
+                <select class="control" .value=${custom ? 'custom' : value} @change=${e => this._selectPreset(field, e.target.value)}>
+                    ${list.map(o => html`<option value=${o.value} ?selected=${!custom && o.value === value}>${o.label}</option>`)}
+                    <option value="custom" ?selected=${custom}>Custom…</option>
                 </select>
                 ${
-                    this[flag]
+                    custom
                         ? html`<input
                               class="control custom-input"
                               type="text"
@@ -261,7 +300,7 @@ export class AICustomizeView extends LitElement {
         return html`
             <section class="surface">
                 <div class="surface-title">Vertex AI (Recommended)</div>
-                <div class="surface-subtitle">Gemini Live on Google Cloud. Credentials stay on this Mac and are never shown here.</div>
+                <div class="surface-subtitle">Gemini on Google Cloud. Credentials stay on this Mac and are never shown here.</div>
                 <div class="form-grid">
                     <div class="form-group">
                         <label class="form-label">GCP Project ID</label>
@@ -280,13 +319,49 @@ export class AICustomizeView extends LitElement {
                     </div>
 
                     <div class="form-group">
-                        <label class="form-label">Location</label>
-                        ${this._renderPresetSelect('location', VERTEX_LOCATIONS, '_customLocation', 'e.g. europe-west4')}
+                        <label class="form-label">Mode</label>
+                        <select class="control" .value=${v.mode} @change=${e => this._saveVertex('mode', e.target.value)}>
+                            ${VERTEX_MODES.map(o => html`<option value=${o.value} ?selected=${o.value === v.mode}>${o.label}</option>`)}
+                        </select>
                     </div>
 
+                    ${
+                        v.mode === 'live'
+                            ? html`
+                                  <div class="form-group">
+                                      <label class="form-label">Live model</label>
+                                      ${this._renderPresetSelect('model', VERTEX_MODELS, 'Vertex model ID')}
+                                  </div>
+                              `
+                            : html`
+                                  <div class="form-group">
+                                      <label class="form-label">Transcription model</label>
+                                      ${this._renderPresetSelect('sttModel', VERTEX_STT_MODELS, 'Vertex model ID')}
+                                  </div>
+                                  <div class="form-group">
+                                      <label class="form-label">Answer model</label>
+                                      ${this._renderPresetSelect('cascadeModel', VERTEX_CASCADE_MODELS, 'Vertex model ID')}
+                                  </div>
+                                  <div class="form-group">
+                                      <label class="form-label">Thinking level</label>
+                                      <select
+                                          class="control"
+                                          .value=${v.thinkingLevel}
+                                          @change=${e => this._saveVertex('thinkingLevel', e.target.value)}
+                                      >
+                                          ${THINKING_LEVELS.map(l => html`<option value=${l} ?selected=${l === v.thinkingLevel}>${l}</option>`)}
+                                      </select>
+                                  </div>
+                                  <div class="form-group">
+                                      <label class="form-label">Answer model location</label>
+                                      ${this._renderPresetSelect('location', VERTEX_LOCATIONS, 'e.g. us')}
+                                  </div>
+                              `
+                    }
+
                     <div class="form-group">
-                        <label class="form-label">Model</label>
-                        ${this._renderPresetSelect('model', VERTEX_MODELS, '_customModel', 'Vertex model ID')}
+                        <label class="form-label">${v.mode === 'live' ? 'Live location' : 'Transcription location'}</label>
+                        ${this._renderPresetSelect('sttLocation', VERTEX_STT_LOCATIONS, 'e.g. us-central1')}
                     </div>
 
                     <div class="form-group">

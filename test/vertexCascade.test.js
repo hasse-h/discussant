@@ -1,0 +1,189 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { ThinkingLevel } = require('@google/genai');
+const { DiscussionMemory } = require('../src/utils/discussionMemory');
+const { resolveVertexConfig } = require('../src/utils/vertexAuth');
+const {
+    THINKING_LEVELS,
+    defaultThinkingLevel,
+    resolveThinkingLevel,
+    shouldAnswer,
+    buildCascadeRequest,
+    TurnBatcher,
+    createCascade,
+} = require('../src/utils/vertexCascade');
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+test('thinking levels match the installed SDK enum and per-model defaults', () => {
+    for (const l of THINKING_LEVELS) assert.equal(ThinkingLevel[l], l);
+    assert.equal(defaultThinkingLevel('gemini-helium'), 'MINIMAL');
+    assert.equal(defaultThinkingLevel('gemini-4-hydrogen'), 'LOW');
+    assert.equal(defaultThinkingLevel('gemini-4-neon'), 'LOW');
+    assert.equal(resolveThinkingLevel('gemini-4-neon', 'HIGH'), 'HIGH');
+    assert.equal(resolveThinkingLevel('gemini-helium', 'bogus'), 'MINIMAL');
+});
+
+test('cascade defaults: helium on global, transcribe-live-1 on us-central1', () => {
+    const c = resolveVertexConfig({ vertexProject: 'p' });
+    assert.equal(c.mode, 'cascade');
+    assert.equal(c.cascadeModel, 'gemini-helium');
+    assert.equal(c.location, 'global');
+    assert.equal(c.sttModel, 'gemini-transcribe-live-1');
+    assert.equal(c.sttLocation, 'us-central1');
+    assert.equal(c.thinkingLevel, 'MINIMAL');
+    assert.equal(c.model, 'gemini-3.8-live');
+    assert.equal(resolveVertexConfig({ vertexMode: 'live' }).mode, 'live');
+});
+
+test('storage defaults select the cascade', () => {
+    const { getPreferences } = require('../src/storage');
+    assert.ok(typeof getPreferences === 'function');
+    const src = require('fs').readFileSync(require.resolve('../src/storage.js'), 'utf8');
+    for (const line of [
+        "providerMode: 'vertex'",
+        "vertexMode: 'cascade'",
+        "vertexLocation: 'global'",
+        "vertexSttLocation: 'us-central1'",
+        "vertexCascadeModel: 'gemini-helium'",
+        "vertexThinkingLevel: 'MINIMAL'",
+        "vertexSttModel: 'gemini-transcribe-live-1'",
+        "vertexModel: 'gemini-3.8-live'",
+    ])
+        assert.ok(src.includes(line), line);
+});
+
+test('question / challenge trigger', () => {
+    assert.ok(shouldAnswer('How would you handle data residency?'));
+    assert.ok(shouldAnswer('what is the timeline'));
+    assert.ok(shouldAnswer('I am not sure this scales to our volumes.'));
+    assert.ok(shouldAnswer('Please explain the pricing.'));
+    assert.ok(!shouldAnswer('Thanks, that sounds good.'));
+    assert.ok(!shouldAnswer('   '));
+});
+
+test('request carries system prompt, full transcript, question and thinkingLevel', () => {
+    const ac = new AbortController();
+    const r = buildCascadeRequest({
+        model: 'gemini-helium',
+        thinkingLevel: 'MINIMAL',
+        systemPrompt: 'SYS + PREP',
+        transcript: '[Other party]: hi',
+        question: 'Why you?',
+        abortSignal: ac.signal,
+    });
+    assert.equal(r.model, 'gemini-helium');
+    assert.equal(r.config.systemInstruction, 'SYS + PREP');
+    assert.deepEqual(r.config.thinkingConfig, { thinkingLevel: 'MINIMAL' });
+    assert.equal(r.config.abortSignal, ac.signal);
+    const text = r.contents[0].parts[0].text;
+    assert.ok(text.includes('[Other party]: hi') && text.includes('"Why you?"'));
+});
+
+test('TurnBatcher joins fragments until the end-of-turn pause', async () => {
+    const turns = [];
+    const b = new TurnBatcher(t => turns.push(t), 30);
+    b.push('So what would');
+    await sleep(10);
+    b.push('the migration cost?');
+    assert.equal(b.pending(), 'So what would the migration cost?');
+    await sleep(60);
+    assert.deepEqual(turns, ['So what would the migration cost?']);
+    b.push('dropped');
+    b.cancel();
+    await sleep(60);
+    assert.equal(turns.length, 1);
+});
+
+function fakeDeps({ chunksFor }) {
+    const sent = [];
+    const saved = [];
+    const memory = new DiscussionMemory();
+    const requests = [];
+    const deps = {
+        memory,
+        send: (ch, payload) => sent.push([ch, payload]),
+        saveTurn: (q, a) => saved.push([q, a]),
+        getSettings: () => ({ cascadeModel: 'gemini-helium', thinkingLevel: 'MINIMAL' }),
+        getSystemPrompt: () => 'SYS',
+        getClient: () => ({
+            models: {
+                generateContentStream: async req => {
+                    requests.push(req);
+                    const chunks = chunksFor(req);
+                    return (async function* () {
+                        for (const c of chunks) {
+                            await sleep(5);
+                            if (req.config.abortSignal.aborted) throw new Error('aborted');
+                            yield c;
+                        }
+                    })();
+                },
+            },
+        }),
+    };
+    return { deps, sent, saved, memory, requests };
+}
+
+const part = (text, thought = false) => ({ candidates: [{ content: { parts: [{ text, thought }] } }] });
+
+test('final utterance -> memory + streamed answer + memory update with mode/model', async () => {
+    const { deps, sent, saved, memory, requests } = fakeDeps({ chunksFor: () => [part('plan…', true), part('We '), part('ship in Q2.')] });
+    const c = createCascade(deps);
+    c.batcher.delayMs = 5;
+    c.batcher.push('When can you');
+    c.batcher.push('deliver?');
+    await sleep(80);
+    assert.equal(requests.length, 1);
+    assert.ok(requests[0].contents[0].parts[0].text.includes('When can you deliver?'));
+    const responses = sent.filter(([ch]) => ch === 'new-response' || ch === 'update-response');
+    assert.deepEqual(responses, [
+        ['new-response', 'We '],
+        ['update-response', 'We ship in Q2.'],
+    ]);
+    assert.deepEqual(saved, [['When can you deliver?', 'We ship in Q2.']]);
+    assert.equal(memory.getTurnCount(), 2);
+    const last = sent.filter(([ch]) => ch === 'discussion-memory-update').pop()[1];
+    assert.equal(last.mode, 'cascade');
+    assert.equal(last.model, 'gemini-helium');
+    assert.equal(last.turnCount, 2);
+    assert.equal(last.lastQuestion, 'When can you deliver?');
+});
+
+test('statements are remembered but not answered', async () => {
+    const { deps, requests, memory } = fakeDeps({ chunksFor: () => [part('x')] });
+    const c = createCascade(deps);
+    c.batcher.delayMs = 5;
+    c.batcher.push('Thanks for joining today.');
+    await sleep(30);
+    assert.equal(requests.length, 0);
+    assert.equal(memory.getTurnCount(), 1);
+});
+
+test('a newer question supersedes the streaming answer cleanly', async () => {
+    const { deps, sent, saved } = fakeDeps({
+        chunksFor: req => (req.contents[0].parts[0].text.includes('first?') ? [part('A1 '), part('A1b '), part('A1c')] : [part('B')]),
+    });
+    const c = createCascade(deps);
+    const first = c.answer('first?');
+    await sleep(8);
+    const second = await c.answer('second?');
+    assert.equal((await first).superseded, true);
+    assert.equal(second.success, true);
+    assert.deepEqual(saved, [['second?', 'B']]);
+    const responses = sent.filter(([ch]) => ch === 'new-response' || ch === 'update-response');
+    assert.deepEqual(responses.at(-1), ['new-response', 'B']);
+    assert.ok(!responses.some(([, t]) => t.includes('A1c')));
+});
+
+test('stop() cancels pending turns and in-flight answers', async () => {
+    const { deps, saved, requests } = fakeDeps({ chunksFor: () => [part('a'), part('b')] });
+    const c = createCascade(deps);
+    const p = c.answer('Why?');
+    c.batcher.push('pending question?');
+    c.stop();
+    assert.equal((await p).superseded, true);
+    await sleep(800);
+    assert.equal(requests.length, 1);
+    assert.deepEqual(saved, []);
+});

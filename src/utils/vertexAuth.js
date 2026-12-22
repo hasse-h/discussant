@@ -3,7 +3,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const VERTEX_LOCATIONS = ['eu', 'us-central1', 'us', 'asia-south1'];
+const VERTEX_LOCATIONS = ['global', 'us', 'us-central1', 'eu', 'asia-south1'];
 const AUTH_MODES = ['adc', 'service_account', 'access_token'];
 const SCOPES = ['https://www.googleapis.com/auth/cloud-platform'];
 
@@ -65,8 +65,7 @@ function detectGcloudDefaults() {
         }
     }
 
-    const project =
-        process.env.GOOGLE_CLOUD_PROJECT || process.env.CLOUDSDK_CORE_PROJECT || ini.core?.project || quotaProject || '';
+    const project = process.env.GOOGLE_CLOUD_PROJECT || process.env.CLOUDSDK_CORE_PROJECT || ini.core?.project || quotaProject || '';
     const region = process.env.GOOGLE_CLOUD_LOCATION || process.env.CLOUDSDK_COMPUTE_REGION || ini.compute?.region || '';
 
     return {
@@ -86,8 +85,13 @@ function resolveVertexConfig(config = {}) {
     const defaults = detectGcloudDefaults();
     return {
         project: (config.vertexProject || config.project || defaults.project || '').trim(),
-        location: (config.vertexLocation || config.location || 'eu').trim(),
-        model: (config.vertexModel || config.model || 'gemini-3.8-live').trim(),
+        mode: (config.vertexMode || config.mode) === 'live' ? 'live' : 'cascade',
+        location: (config.vertexLocation || config.location || 'global').trim(), // answer LLM (gemini-helium: global or us)
+        sttLocation: (config.vertexSttLocation || config.sttLocation || 'us-central1').trim(), // all Live API sessions
+        model: (config.vertexModel || config.model || 'gemini-3.8-live').trim(), // native live mode
+        sttModel: (config.vertexSttModel || config.sttModel || 'gemini-transcribe-live-1').trim(),
+        cascadeModel: (config.vertexCascadeModel || config.cascadeModel || 'gemini-helium').trim(),
+        thinkingLevel: config.vertexThinkingLevel || config.thinkingLevel || 'MINIMAL',
         authMode: config.vertexAuthMode || config.authMode || 'adc',
         serviceAccountPath: (config.vertexServiceAccountPath || config.serviceAccountPath || '').trim(),
         accessToken: (config.vertexAccessToken || config.accessToken || '').trim(),
@@ -119,9 +123,19 @@ function buildGoogleAuthOptions(cfg) {
 
 async function checkVertexAuthStatus(config = {}) {
     const cfg = resolveVertexConfig(config);
-    const base = { authMode: cfg.authMode, project: cfg.project, location: cfg.location, model: cfg.model };
+    const base = {
+        authMode: cfg.authMode,
+        project: cfg.project,
+        mode: cfg.mode,
+        location: cfg.location,
+        sttLocation: cfg.sttLocation,
+        model: cfg.mode === 'cascade' ? `${cfg.sttModel} -> ${cfg.cascadeModel}` : cfg.model,
+    };
     if (!cfg.project) return { ...base, ok: false, message: 'No GCP project set and none found in gcloud config' };
     if (!VERTEX_LOCATIONS.includes(cfg.location)) base.warning = `Location "${cfg.location}" is not one of ${VERTEX_LOCATIONS.join(', ')}`;
+    if (cfg.mode === 'cascade' && /helium/i.test(cfg.cascadeModel) && !['global', 'us'].includes(cfg.location)) {
+        base.warning = `${cfg.cascadeModel} is served from 'global' or 'us', not "${cfg.location}"`;
+    }
     try {
         const opts = buildGoogleAuthOptions(cfg);
         if (cfg.authMode === 'adc' && !detectGcloudDefaults().adcAvailable) {

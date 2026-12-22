@@ -395,6 +395,7 @@ export class AssistantView extends LitElement {
         _model: { state: true },
         _memoryTurns: { state: true },
         _lastQuestion: { state: true },
+        _heard: { state: true },
         _copied: { state: true },
     };
 
@@ -410,6 +411,7 @@ export class AssistantView extends LitElement {
         this._model = '';
         this._memoryTurns = null; // null until the backend reports memory
         this._lastQuestion = '';
+        this._heard = ''; // cascade mode: live transcript of the other party
         this._copied = false;
         this._stickToBottom = true;
         this._lastScrollTop = 0;
@@ -422,7 +424,9 @@ export class AssistantView extends LitElement {
             const mode = prefs.providerMode || 'vertex';
             this._model =
                 mode === 'vertex'
-                    ? prefs.vertexModel || 'gemini-3.8-live'
+                    ? prefs.vertexMode === 'live'
+                        ? prefs.vertexModel || 'gemini-3.8-live'
+                        : prefs.vertexCascadeModel || 'gemini-helium'
                     : mode === 'local'
                       ? prefs.localLlmModel || ''
                       : config.geminiLiveModel || '';
@@ -435,6 +439,7 @@ export class AssistantView extends LitElement {
         if (!data || typeof data !== 'object') return;
         if (Number.isFinite(data.turnCount)) this._memoryTurns = data.turnCount;
         if (typeof data.lastQuestion === 'string') this._lastQuestion = data.lastQuestion;
+        if (typeof data.model === 'string' && data.model) this._model = data.model;
     }
 
     async _clearMemory() {
@@ -444,6 +449,7 @@ export class AssistantView extends LitElement {
             await window.require('electron').ipcRenderer.invoke('discussion-memory:clear');
             this._memoryTurns = 0;
             this._lastQuestion = '';
+            this._heard = '';
         } catch (e) {
             console.error('Failed to clear discussion memory:', e);
         }
@@ -604,6 +610,8 @@ export class AssistantView extends LitElement {
 
             this.handleMemoryUpdate = (_, data) => this._applyMemory(data);
             ipcRenderer.on('discussion-memory-update', this.handleMemoryUpdate);
+            this.handleTranscript = (_, data) => (this._heard = data && typeof data.text === 'string' ? data.text : '');
+            ipcRenderer.on('transcript-update', this.handleTranscript);
             // Snapshot for when the view mounts mid-meeting; ignored if the backend lacks the handler.
             ipcRenderer
                 .invoke('discussion-memory:get')
@@ -623,6 +631,7 @@ export class AssistantView extends LitElement {
             if (this.handleScrollUp) ipcRenderer.removeListener('scroll-response-up', this.handleScrollUp);
             if (this.handleScrollDown) ipcRenderer.removeListener('scroll-response-down', this.handleScrollDown);
             if (this.handleMemoryUpdate) ipcRenderer.removeListener('discussion-memory-update', this.handleMemoryUpdate);
+            if (this.handleTranscript) ipcRenderer.removeListener('transcript-update', this.handleTranscript);
         }
     }
 
@@ -868,11 +877,11 @@ export class AssistantView extends LitElement {
         return html`
             ${this._renderStatusBar()}
             ${
-                this._lastQuestion
+                this._heard || this._lastQuestion
                     ? html`
                           <div class="question">
-                              <div class="question-label">They asked</div>
-                              <div class="question-text">${this._lastQuestion}</div>
+                              <div class="question-label">${this._heard ? 'They said' : 'They asked'}</div>
+                              <div class="question-text">${this._heard || this._lastQuestion}</div>
                           </div>
                       `
                     : ''

@@ -65,6 +65,11 @@ class DiscussionMemory {
         return this.transcript.length;
     }
 
+    // Whole meeting verbatim, for large-context answer models (cascade mode).
+    buildTranscript() {
+        return this.transcript.map(e => `[${LABELS[e.speaker]}]: ${e.text}`).join('\n');
+    }
+
     getRecentQA(limit = 5) {
         return limit > 0 ? this.qa.slice(-limit) : [];
     }

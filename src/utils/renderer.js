@@ -193,10 +193,9 @@ async function initializeCloud(profile = 'interview') {
 }
 
 async function initializeVertex(profile = 'discussant', language = 'en-US') {
-    const prefs = await storage.getPreferences();
-    const result = await ipcRenderer.invoke('initialize-vertex', { profile, customPrompt: prefs.customPrompt || '', language });
-    cheatingDaddy.setStatus(result && result.success ? 'Live' : 'error');
-    return result;
+    const success = await ipcRenderer.invoke('initialize-vertex', profile, language);
+    cheatingDaddy.setStatus(success ? 'Live' : 'error');
+    return success;
 }
 
 // Listen for status updates

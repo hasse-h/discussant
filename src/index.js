@@ -8,6 +8,8 @@ const { setupGeminiIpcHandlers, stopMacOSAudioCapture, sendToRenderer } = requir
 const storage = require('./storage');
 const { registerPrepIpcHandlers } = require('./utils/prepMaterials');
 
+app.setName('Discussant');
+
 const geminiSessionRef = { current: null };
 let mainWindow = null;
 

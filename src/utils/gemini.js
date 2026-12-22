@@ -14,6 +14,7 @@ const {
     getCredentials,
 } = require('../storage');
 const { detectGcloudDefaults, checkVertexAuthStatus, createVertexGenAIClient, resolveVertexConfig } = require('./vertexAuth');
+const { createCascade } = require('./vertexCascade');
 const { discussionMemory } = require('./discussionMemory');
 const { connectCloud, sendCloudAudio, sendCloudText, sendCloudImage, closeCloud, isCloudActive, setOnTurnComplete } = require('./cloud');
 const { startTransportLog, logTransportEvent, closeTransportLog } = require('./transportLogger');
@@ -788,31 +789,20 @@ async function initializeGeminiSession(apiKey, customPrompt = '', profile = 'int
 // ============ VERTEX AI LIVE (Discussant default) ============
 
 const VERTEX_MAX_RECONNECT_ATTEMPTS = 5;
-let vertexParams = null; // { profile, customPrompt, language, prepContext, modality }
+let vertexParams = null; // { mode, profile, customPrompt, language, prepContext, modality }
+let cascade = null; // cascade mode: STT session feeds this answerer
+let sttPartial = ''; // cascade mode: current not-yet-finished utterance
 let vertexResumeHandle = null;
 let vertexReconnecting = false;
 let vertexTurn = { heard: '', answer: '', typed: '' };
 
-// shortcut: probes a few likely export names of Session 2's module; align once its API is final.
-async function loadPrepContext() {
-    let pm;
+function loadPrepContext() {
     try {
-        pm = require('./prepMaterials');
-    } catch {
+        return require('./prepMaterials').getPrepContextForPrompt();
+    } catch (e) {
+        console.error('Loading preparatory materials failed:', e.message);
         return '';
     }
-    for (const fn of ['getPreparatoryContext', 'getPrepContext', 'buildPrepContext']) {
-        if (typeof pm[fn] === 'function') {
-            try {
-                const out = await pm[fn]();
-                return typeof out === 'string' ? out : '';
-            } catch (e) {
-                console.error('prepMaterials.' + fn + ' failed:', e.message);
-                return '';
-            }
-        }
-    }
-    return '';
 }
 
 function getVertexSettings() {
@@ -820,11 +810,24 @@ function getVertexSettings() {
 }
 
 function emitMemoryUpdate() {
-    sendToRenderer('discussion-memory-update', discussionMemory.getStatus());
+    if (cascade) return cascade.emitMemory();
+    const s = getVertexSettings();
+    sendToRenderer('discussion-memory-update', { ...discussionMemory.getStatus(), mode: 'live', model: s.model });
+}
+
+function vertexSystemPrompt(googleSearchEnabled = false) {
+    return getSystemPrompt(vertexParams.profile, vertexParams.customPrompt, googleSearchEnabled, vertexParams.prepContext);
 }
 
 // Commit the current turn (heard speech + streamed answer) into memory and history.
 function commitVertexTurn() {
+    if (cascade) {
+        // Hand any half-heard utterance to the batcher so it is not lost across reconnects.
+        cascade.batcher.push(sttPartial);
+        sttPartial = '';
+        cascade.batcher.flush();
+        return;
+    }
     const heard = vertexTurn.heard.trim();
     const typed = vertexTurn.typed.trim();
     const answer = vertexTurn.answer.trim();
@@ -847,7 +850,20 @@ function handleVertexMessage(message) {
         vertexResumeHandle = u.resumable && u.newHandle ? u.newHandle : vertexResumeHandle;
     }
 
-    if (sc?.inputTranscription?.text) vertexTurn.heard += sc.inputTranscription.text;
+    if (cascade) {
+        const tr = sc?.inputTranscription;
+        if (tr?.text) sttPartial += tr.text;
+        if (tr?.text || tr?.finished) {
+            const live = [cascade.batcher.pending(), sttPartial.trim()].filter(Boolean).join(' ');
+            if (live) sendToRenderer('transcript-update', { text: live, final: false });
+        }
+        if ((tr?.finished || sc?.turnComplete) && sttPartial.trim()) {
+            cascade.batcher.push(sttPartial);
+            sttPartial = '';
+        }
+        if (message.goAway) reconnectVertex('goAway');
+        return; // the STT model's own output is never shown as an answer
+    } else if (sc?.inputTranscription?.text) vertexTurn.heard += sc.inputTranscription.text;
 
     let chunk = '';
     for (const part of sc?.modelTurn?.parts || []) {
@@ -871,13 +887,45 @@ function handleVertexMessage(message) {
     }
 }
 
-async function connectVertexSession({ isReconnect = false, useResumeHandle = false } = {}) {
+// Cascade stage 1: transcription-only Live session; answers come from the cascade LLM instead.
+function connectSttSession({ useResumeHandle = false } = {}) {
     const settings = getVertexSettings();
-    const client = createVertexGenAIClient(settings);
+    const client = createVertexGenAIClient({ ...settings, location: settings.sttLocation });
+    let self = null;
+    return client.live
+        .connect({
+            model: settings.sttModel,
+            config: {
+                responseModalities: [Modality.TEXT],
+                inputAudioTranscription: {}, // no languageCodes = automatic language detection
+                sessionResumption: useResumeHandle && vertexResumeHandle ? { handle: vertexResumeHandle } : {},
+            },
+            callbacks: {
+                onopen: () => logTransportEvent('vertex.stt.opened', { model: settings.sttModel, location: settings.sttLocation }),
+                onmessage: handleVertexMessage,
+                onerror: e => {
+                    console.error('Vertex STT error:', e.message);
+                    logTransportEvent('vertex.stt.error', { error: e.message });
+                },
+                onclose: e => {
+                    logTransportEvent('vertex.stt.closed', { reason: e.reason, code: e.code });
+                    if (!self || !vertexParams || global.geminiSessionRef?.current !== self) return;
+                    console.log('Vertex STT closed unexpectedly:', e.reason);
+                    reconnectVertex('close');
+                },
+            },
+        })
+        .then(session => (self = session));
+}
+
+async function connectVertexSession({ isReconnect = false, useResumeHandle = false } = {}) {
+    if (vertexParams.mode === 'cascade') return connectSttSession({ useResumeHandle });
+    const settings = getVertexSettings();
+    const client = createVertexGenAIClient({ ...settings, location: settings.sttLocation });
     const enabledTools = await getEnabledTools();
     const googleSearchEnabled = enabledTools.some(tool => tool.googleSearch);
 
-    let systemPrompt = getSystemPrompt(vertexParams.profile, vertexParams.customPrompt, googleSearchEnabled, vertexParams.prepContext);
+    let systemPrompt = vertexSystemPrompt(googleSearchEnabled);
     const memoryContext = isReconnect ? discussionMemory.buildReconnectContext() : '';
     if (memoryContext) systemPrompt += `\n\nMeeting memory so far\n-----\n${memoryContext}\n-----`;
     currentSystemPrompt = systemPrompt;
@@ -901,7 +949,7 @@ async function connectVertexSession({ isReconnect = false, useResumeHandle = fal
                 model: settings.model,
                 config,
                 callbacks: {
-                    onopen: () => logTransportEvent('vertex.live.opened', { model: settings.model, location: settings.location, modality }),
+                    onopen: () => logTransportEvent('vertex.live.opened', { model: settings.model, location: settings.sttLocation, modality }),
                     onmessage: handleVertexMessage,
                     onerror: e => {
                         console.error('Vertex Live error:', e.message);
@@ -937,25 +985,43 @@ async function connectVertexSession({ isReconnect = false, useResumeHandle = fal
 async function initializeVertexSession({ profile = 'discussant', customPrompt = '', language = 'en-US', prepContext } = {}) {
     sendToRenderer('session-initializing', true);
     try {
+        if (cascade) cascade.stop();
+        cascade = null;
+        const settings = getVertexSettings();
         vertexParams = {
+            mode: settings.mode,
             profile,
             customPrompt,
             language,
-            prepContext: typeof prepContext === 'string' ? prepContext : await loadPrepContext(),
+            prepContext: typeof prepContext === 'string' ? prepContext : loadPrepContext(),
             modality: null,
         };
         vertexResumeHandle = null;
         vertexTurn = { heard: '', answer: '', typed: '' };
+        sttPartial = '';
         discussionMemory.reset();
         initializeNewSession(profile, customPrompt);
+        if (settings.mode === 'cascade') {
+            const llm = createVertexGenAIClient(settings); // answer LLM uses vertexLocation (global/us)
+            cascade = createCascade({
+                getClient: () => llm,
+                getSettings: getVertexSettings,
+                getSystemPrompt: () => vertexSystemPrompt(),
+                memory: discussionMemory,
+                send: sendToRenderer,
+                saveTurn: saveConversationTurn,
+            });
+        }
         const session = await connectVertexSession();
         emitMemoryUpdate();
-        sendToRenderer('update-status', 'Live session connected');
+        sendToRenderer('update-status', settings.mode === 'cascade' ? 'Listening...' : 'Live session connected');
         return session;
     } catch (error) {
         console.error('Failed to initialize Vertex Live session:', error.message);
         logTransportEvent('vertex.live.init_error', { error: error.message });
         sendToRenderer('update-status', 'Vertex AI error: ' + error.message);
+        if (cascade) cascade.stop();
+        cascade = null;
         vertexParams = null;
         return null;
     } finally {
@@ -1010,6 +1076,8 @@ async function reconnectVertex(reason) {
                 message: `Lost the Vertex AI Live connection after ${VERTEX_MAX_RECONNECT_ATTEMPTS} attempts. Discussion memory is kept; restart the session to continue.`,
             });
             vertexParams = null;
+            if (cascade) cascade.stop();
+            cascade = null;
         }
         return false;
     } finally {
@@ -1335,28 +1403,37 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
         }
     });
 
-    ipcMain.handle('initialize-vertex', async (event, opts = {}) => {
-        if (!opts || typeof opts !== 'object') return { success: false, error: 'Invalid options' };
-        const str = v => (typeof v === 'string' ? v : undefined);
+    ipcMain.handle('initialize-vertex', async (event, profile, language) => {
+        const str = v => (typeof v === 'string' && v.length < 200 ? v : undefined);
         currentProviderMode = 'vertex';
         const session = await initializeVertexSession({
-            profile: str(opts.profile) || 'discussant',
-            customPrompt: str(opts.customPrompt) || '',
-            language: str(opts.language) || 'en-US',
-            prepContext: str(opts.prepContext),
+            profile: str(profile) || 'discussant',
+            customPrompt: getPreferences().customPrompt || '',
+            language: str(language) || 'en-US',
         });
         if (session) {
             geminiSessionRef.current = session;
-            return { success: true };
+            return true;
         }
         currentProviderMode = 'byok';
-        return { success: false, error: 'Could not connect to Vertex AI Live. Check project, location and credentials.' };
+        return false;
     });
 
     ipcMain.handle('vertex:check-auth', async (event, overrides) => {
         const settings = { ...getPreferences(), vertexAccessToken: getCredentials().vertexAccessToken || '' };
         if (overrides && typeof overrides === 'object') {
-            for (const k of ['vertexProject', 'vertexLocation', 'vertexModel', 'vertexAuthMode', 'vertexServiceAccountPath', 'vertexAccessToken']) {
+            for (const k of [
+                'vertexProject',
+                'vertexMode',
+                'vertexLocation',
+                'vertexSttLocation',
+                'vertexModel',
+                'vertexSttModel',
+                'vertexCascadeModel',
+                'vertexAuthMode',
+                'vertexServiceAccountPath',
+                'vertexAccessToken',
+            ]) {
                 if (typeof overrides[k] === 'string') settings[k] = overrides[k];
             }
         }
@@ -1532,6 +1609,12 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
             }
         }
 
+        if (currentProviderMode === 'vertex' && cascade) {
+            discussionMemory.addUserUtterance(text.trim());
+            cascade.answer(text.trim()); // streams via new-response/update-response
+            return { success: true };
+        }
+
         if (!geminiSessionRef.current) return { success: false, error: 'No active Gemini session' };
 
         try {
@@ -1599,6 +1682,8 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
 
             if (currentProviderMode === 'vertex') {
                 commitVertexTurn();
+                if (cascade) cascade.stop();
+                cascade = null;
                 vertexParams = null; // stops reconnects
                 const session = geminiSessionRef.current;
                 geminiSessionRef.current = null;

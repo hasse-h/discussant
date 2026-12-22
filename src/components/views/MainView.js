@@ -1,4 +1,5 @@
 import { html, css, LitElement } from '../../assets/lit-core-2.7.4.min.js';
+import './PrepMaterialsPanel.js';
 
 const LOCAL_LLM_PRESETS = [
     { value: 'unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M', label: 'Qwen 3.5 0.8B Q4 — 0.74 GB · Fastest' },
@@ -761,7 +762,7 @@ export class MainView extends LitElement {
         this.onOpenAiSettings = () => {};
 
         this._mode = 'vertex';
-        this._vertex = { project: '', location: 'eu', model: 'gemini-3.8-live' };
+        this._vertex = { project: '', location: 'global', model: 'gemini-transcribe-live-1 → gemini-helium' };
         this._token = '';
         this._geminiKey = '';
         this._groqKey = '';
@@ -816,10 +817,11 @@ export class MainView extends LitElement {
             this._useCustomLocalLlmModel = !LOCAL_LLM_PRESETS.some(preset => preset.value === this._localLlmModel);
             this._whisperModel = prefs.whisperModel || 'tiny.en';
 
+            const live = prefs.vertexMode === 'live';
             this._vertex = {
                 project: prefs.vertexProject || '',
-                location: prefs.vertexLocation || 'eu',
-                model: prefs.vertexModel || 'gemini-3.8-live',
+                location: live ? prefs.vertexSttLocation : `${prefs.vertexSttLocation} → ${prefs.vertexLocation}`,
+                model: live ? prefs.vertexModel : `${prefs.vertexSttModel} → ${prefs.vertexCascadeModel} (${prefs.vertexThinkingLevel})`,
             };
 
             this.requestUpdate();

@@ -15,9 +15,15 @@ test('records transcript, questions and Q&A', () => {
     m.addAssistantAnswer('', 'Per seat, **€20/month**. Volume discounts above 100 seats.');
     m.addOtherPartyUtterance('   ');
     assert.strictEqual(m.getTurnCount(), 3);
-    assert.deepStrictEqual(m.getRecentQA(5).map(q => q.question), ['What is your pricing model?']);
+    assert.deepStrictEqual(
+        m.getRecentQA(5).map(q => q.question),
+        ['What is your pricing model?']
+    );
     const snap = m.getSnapshot();
-    assert.deepStrictEqual(snap.transcript.map(e => e.speaker), ['other_party', 'other_party', 'assistant']);
+    assert.deepStrictEqual(
+        snap.transcript.map(e => e.speaker),
+        ['other_party', 'other_party', 'assistant']
+    );
     snap.transcript.length = 0; // snapshot is a copy
     assert.strictEqual(m.getTurnCount(), 3);
     m.reset();
@@ -58,7 +64,10 @@ test('detectGcloudDefaults reads gcloud config and ADC without exposing secrets'
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gcloud-'));
     fs.mkdirSync(path.join(dir, 'configurations'));
     fs.writeFileSync(path.join(dir, 'active_config'), 'work\n');
-    fs.writeFileSync(path.join(dir, 'configurations', 'config_work'), '[core]\nproject = my-proj\naccount = a@b.c\n\n[compute]\nregion = europe-north1\n');
+    fs.writeFileSync(
+        path.join(dir, 'configurations', 'config_work'),
+        '[core]\nproject = my-proj\naccount = a@b.c\n\n[compute]\nregion = europe-north1\n'
+    );
     fs.writeFileSync(
         path.join(dir, 'application_default_credentials.json'),
         JSON.stringify({ type: 'authorized_user', client_secret: 'SECRET', refresh_token: 'RTOKEN' })
@@ -68,7 +77,13 @@ test('detectGcloudDefaults reads gcloud config and ADC without exposing secrets'
         process.env = saved;
         fs.rmSync(dir, { recursive: true, force: true });
     });
-    for (const k of ['GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT', 'CLOUDSDK_CORE_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'CLOUDSDK_COMPUTE_REGION'])
+    for (const k of [
+        'GOOGLE_APPLICATION_CREDENTIALS',
+        'GOOGLE_CLOUD_PROJECT',
+        'CLOUDSDK_CORE_PROJECT',
+        'GOOGLE_CLOUD_LOCATION',
+        'CLOUDSDK_COMPUTE_REGION',
+    ])
         delete process.env[k];
     process.env.CLOUDSDK_CONFIG = dir;
 
@@ -82,7 +97,7 @@ test('detectGcloudDefaults reads gcloud config and ADC without exposing secrets'
 
     const cfg = resolveVertexConfig({ vertexProject: '' });
     assert.strictEqual(cfg.project, 'my-proj'); // auto-filled
-    assert.strictEqual(cfg.location, 'eu');
+    assert.strictEqual(cfg.location, 'global');
     assert.strictEqual(cfg.model, 'gemini-3.8-live');
     assert.strictEqual(cfg.authMode, 'adc');
 
@@ -110,7 +125,12 @@ test('checkVertexAuthStatus validates modes before any network call', async () =
 });
 
 test('createVertexGenAIClient builds a vertex client for access_token mode', () => {
-    const client = createVertexGenAIClient({ vertexProject: 'p', vertexLocation: 'eu', vertexAuthMode: 'access_token', vertexAccessToken: 'ya29.fake' });
+    const client = createVertexGenAIClient({
+        vertexProject: 'p',
+        vertexLocation: 'eu',
+        vertexAuthMode: 'access_token',
+        vertexAccessToken: 'ya29.fake',
+    });
     assert.strictEqual(client.vertexai, true);
     assert.ok(client.live);
 });
