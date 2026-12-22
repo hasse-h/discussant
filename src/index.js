@@ -2,10 +2,11 @@ if (require('electron-squirrel-startup')) {
     process.exit(0);
 }
 
-const { app, BrowserWindow, shell, ipcMain } = require('electron');
+const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron');
 const { createWindow, updateGlobalShortcuts } = require('./utils/window');
 const { setupGeminiIpcHandlers, stopMacOSAudioCapture, sendToRenderer } = require('./utils/gemini');
 const storage = require('./storage');
+const { registerPrepIpcHandlers } = require('./utils/prepMaterials');
 
 const geminiSessionRef = { current: null };
 let mainWindow = null;
@@ -28,6 +29,7 @@ app.whenReady().then(async () => {
     createMainWindow();
     setupGeminiIpcHandlers(geminiSessionRef);
     setupStorageIpcHandlers();
+    registerPrepIpcHandlers(ipcMain, dialog);
     setupGeneralIpcHandlers();
 });
 

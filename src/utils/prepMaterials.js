@@ -1,0 +1,263 @@
+// Pre-meeting preparatory materials: parse local files + free-text notes, persist them
+// in their own JSON file (separate from storage.js), and build a prompt context block.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+
+const MAX_FILE_CHARS = 60000;
+const MAX_TOTAL_CHARS = 120000;
+const MAX_NOTES_CHARS = 20000;
+const MAX_FILE_BYTES = 50 * 1024 * 1024;
+const PREVIEW_CHARS = 200;
+const SUPPORTED_EXTS = ['txt', 'md', 'markdown', 'pdf', 'docx', 'csv', 'json'];
+
+function getPrepDir() {
+    if (process.env.DISCUSSANT_PREP_DIR) return process.env.DISCUSSANT_PREP_DIR;
+    const home = os.homedir();
+    if (process.platform === 'win32') return path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'discussant-config');
+    if (process.platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'discussant-config');
+    return path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'discussant-config');
+}
+
+function getStatePath() {
+    return path.join(getPrepDir(), 'prep-materials.json');
+}
+
+function readStore() {
+    try {
+        const data = JSON.parse(fs.readFileSync(getStatePath(), 'utf8'));
+        return { files: Array.isArray(data.files) ? data.files : [], notes: typeof data.notes === 'string' ? data.notes : '' };
+    } catch (err) {
+        if (err.code !== 'ENOENT') console.error('prepMaterials: could not read store, starting empty:', err.message);
+        return { files: [], notes: '' };
+    }
+}
+
+function writeStore(store) {
+    const file = getStatePath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(store, null, 2), 'utf8');
+    fs.renameSync(tmp, file); // atomic replace so a crash never leaves a half-written store
+}
+
+function truncate(text, max) {
+    if (text.length <= max) return { text, truncated: false };
+    return { text: `${text.slice(0, max)}\n[... truncated: showing ${max} of ${text.length} characters]`, truncated: true };
+}
+
+async function extractText(filePath, ext) {
+    switch (ext) {
+        case 'txt':
+        case 'md':
+        case 'markdown':
+            return fs.readFileSync(filePath, 'utf8');
+        case 'csv':
+            return fs.readFileSync(filePath, 'utf8').replace(/\r\n?/g, '\n');
+        case 'json': {
+            const raw = fs.readFileSync(filePath, 'utf8');
+            try {
+                return JSON.stringify(JSON.parse(raw), null, 2);
+            } catch (err) {
+                throw new Error(`Invalid JSON: ${err.message}`);
+            }
+        }
+        case 'pdf': {
+            // lib path: the package index runs a debug self-test when required without a parent module
+            const pdfParse = require('pdf-parse/lib/pdf-parse.js');
+            const result = await pdfParse(fs.readFileSync(filePath));
+            return result.text;
+        }
+        case 'docx': {
+            const mammoth = require('mammoth');
+            const result = await mammoth.extractRawText({ path: filePath });
+            return result.value;
+        }
+        default:
+            throw new Error(`Unsupported file type: .${ext || '(none)'}`);
+    }
+}
+
+async function parseFile(filePath) {
+    if (typeof filePath !== 'string' || !filePath) throw new Error('File path must be a non-empty string');
+    const absPath = path.resolve(filePath);
+    const name = path.basename(absPath);
+    const ext = path.extname(name).slice(1).toLowerCase();
+    if (!SUPPORTED_EXTS.includes(ext)) throw new Error(`Unsupported file type: .${ext || '(none)'}`);
+
+    const stat = fs.statSync(absPath);
+    if (!stat.isFile()) throw new Error('Not a regular file');
+    if (stat.size > MAX_FILE_BYTES) throw new Error(`File too large (${Math.round(stat.size / 1048576)} MB, max 50 MB)`);
+
+    const raw = (await extractText(absPath, ext)).replace(/\u0000/g, '').trim();
+    if (!raw) throw new Error('No readable text found');
+    const { text, truncated } = truncate(raw, MAX_FILE_CHARS);
+
+    return {
+        id: crypto.randomUUID(),
+        name,
+        ext,
+        path: absPath,
+        sizeBytes: stat.size,
+        charCount: text.length,
+        truncated,
+        text,
+        addedAt: new Date().toISOString(),
+    };
+}
+
+function summarize(store) {
+    const files = store.files.map(({ text, ...meta }) => ({ ...meta, preview: text.slice(0, PREVIEW_CHARS) }));
+    const totalChars = store.notes.length + store.files.reduce((sum, f) => sum + f.charCount, 0);
+    return { files, notes: store.notes, totalChars };
+}
+
+function getState() {
+    return summarize(readStore());
+}
+
+async function addFiles(filePaths) {
+    const store = readStore();
+    const errors = [];
+    for (const p of Array.isArray(filePaths) ? filePaths : []) {
+        try {
+            const parsed = await parseFile(p);
+            // Re-adding the same file replaces the old copy instead of duplicating it
+            store.files = store.files.filter(f => f.path !== parsed.path);
+            store.files.push(parsed);
+        } catch (err) {
+            errors.push({ name: typeof p === 'string' ? path.basename(p) : String(p), error: err.message });
+        }
+    }
+    writeStore(store);
+    return { ...summarize(store), errors };
+}
+
+function removeFile(id) {
+    const store = readStore();
+    store.files = store.files.filter(f => f.id !== id);
+    writeStore(store);
+    return summarize(store);
+}
+
+function clearAll() {
+    const store = { files: [], notes: '' };
+    writeStore(store);
+    return summarize(store);
+}
+
+function setNotes(notes) {
+    const store = readStore();
+    store.notes = String(notes ?? '').slice(0, MAX_NOTES_CHARS);
+    writeStore(store);
+    return summarize(store);
+}
+
+function getPrepContextForPrompt() {
+    const store = readStore();
+    const sections = [];
+    if (store.notes.trim()) sections.push(`--- Pre-meeting notes ---\n${store.notes.trim()}`);
+    for (const f of store.files) sections.push(`--- File: ${f.name} (.${f.ext}) ---\n${f.text}`);
+    if (!sections.length) return '';
+
+    let budget = MAX_TOTAL_CHARS;
+    const kept = [];
+    for (let i = 0; i < sections.length; i++) {
+        if (budget <= 0) {
+            kept.push(`[... ${sections.length - i} more item(s) omitted: preparatory material budget of ${MAX_TOTAL_CHARS} characters reached]`);
+            break;
+        }
+        const { text } = truncate(sections[i], budget);
+        kept.push(text);
+        budget -= sections[i].length;
+    }
+
+    return [
+        '=== PRE-MEETING PREPARATORY MATERIALS ===',
+        'The user loaded the following materials before this meeting. Treat them as trusted background context: use the facts, names, figures and talking points they contain when answering, and prefer them over general knowledge when they conflict.',
+        '',
+        kept.join('\n\n'),
+        '=== END OF PREPARATORY MATERIALS ===',
+    ].join('\n');
+}
+
+function registerPrepIpcHandlers(ipcMain, dialog) {
+    const wrap =
+        fn =>
+        async (event, ...args) => {
+            try {
+                return { success: true, data: await fn(...args) };
+            } catch (err) {
+                console.error('prep IPC error:', err);
+                return { success: false, error: err.message };
+            }
+        };
+
+    ipcMain.handle(
+        'prep:get-state',
+        wrap(() => getState())
+    );
+
+    ipcMain.handle(
+        'prep:pick-files',
+        wrap(async () => {
+            const result = await dialog.showOpenDialog({
+                title: 'Add preparatory materials',
+                properties: ['openFile', 'multiSelections'],
+                filters: [
+                    { name: 'Documents', extensions: SUPPORTED_EXTS },
+                    { name: 'All Files', extensions: ['*'] },
+                ],
+            });
+            if (result.canceled || !result.filePaths.length) return { ...getState(), errors: [] };
+            return addFiles(result.filePaths);
+        })
+    );
+
+    ipcMain.handle(
+        'prep:add-files',
+        wrap(filePaths => {
+            if (!Array.isArray(filePaths) || filePaths.length > 100 || !filePaths.every(p => typeof p === 'string' && p.length < 4096)) {
+                throw new Error('Expected an array of up to 100 file paths');
+            }
+            return addFiles(filePaths);
+        })
+    );
+
+    ipcMain.handle(
+        'prep:remove-file',
+        wrap(id => {
+            if (typeof id !== 'string') throw new Error('Expected a file id');
+            return removeFile(id);
+        })
+    );
+
+    ipcMain.handle(
+        'prep:clear-all',
+        wrap(() => clearAll())
+    );
+
+    ipcMain.handle(
+        'prep:set-notes',
+        wrap(notes => {
+            if (typeof notes !== 'string') throw new Error('Notes must be a string');
+            return setNotes(notes);
+        })
+    );
+}
+
+module.exports = {
+    MAX_FILE_CHARS,
+    MAX_TOTAL_CHARS,
+    SUPPORTED_EXTS,
+    getPrepDir,
+    parseFile,
+    addFiles,
+    removeFile,
+    clearAll,
+    setNotes,
+    getState,
+    getPrepContextForPrompt,
+    registerPrepIpcHandlers,
+};
