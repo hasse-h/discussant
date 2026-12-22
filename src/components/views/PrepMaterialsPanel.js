@@ -1,6 +1,6 @@
 import { html, css, LitElement } from '../../assets/lit-core-2.7.4.min.js';
 
-const ACCEPTED_EXTS = ['txt', 'md', 'markdown', 'pdf', 'docx', 'csv', 'json'];
+const ACCEPTED_EXTS = ['txt', 'md', 'markdown', 'html', 'htm', 'pdf', 'docx', 'csv', 'json'];
 const NOTES_SAVE_DELAY_MS = 600;
 
 function formatChars(n) {
