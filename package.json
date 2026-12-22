@@ -9,7 +9,8 @@
         "package": "electron-forge package",
         "make": "electron-forge make",
         "publish": "electron-forge publish",
-        "lint": "echo \"No linting configured\""
+        "lint": "echo \"No linting configured\"",
+        "test": "node --test test/*.test.js"
     },
     "keywords": [
         "ai-interview-assistant",
@@ -32,8 +33,9 @@
     },
     "license": "GPL-3.0",
     "dependencies": {
-        "@google/genai": "^1.2.0",
+        "@google/genai": "^3.12.0",
         "electron-squirrel-startup": "^1.0.1",
+        "google-auth-library": "^11.4.1",
         "ws": "^8.19.0"
     },
     "devDependencies": {
