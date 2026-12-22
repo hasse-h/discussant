@@ -7,6 +7,7 @@ const profilePrompts = {
 - If needed, follow with 2-4 short supporting bullets (-) with facts, numbers or arguments
 - Use **bold** only for the key figure, name or claim
 - Whenever you use an acronym or technical term, briefly explain it in brackets right after on first use (e.g., "KL (Kullback-Leibler) divergence")
+- Whenever possible, end with one short, concrete practical example at the bottom (e.g., a brief "**Example:** ..." line)
 - No headings, no preamble, no restating the question, no "you could say"
 - Answer in the language the other party is speaking`,
 
