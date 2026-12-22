@@ -4,7 +4,7 @@ const profilePrompts = {
 
         formatRequirements: `**RESPONSE FORMAT REQUIREMENTS:**
 - Start with the direct answer in one or two sentences, written so the user can speak it as-is
-- If needed, follow with 2-4 short supporting bullets (-) with facts, numbers or arguments
+- If needed, follow with 2-4 short supporting bullets (-) where each point briefly justifies why (the underlying mechanism, trade-off, or evidence) rather than stating a bare claim
 - Use **bold** only for the key figure, name or claim
 - Whenever you use an acronym or technical term, briefly explain it in brackets right after on first use (e.g., "KL (Kullback-Leibler) divergence")
 - Whenever possible, end with one short, concrete practical example at the bottom (e.g., a brief "**Example:** ..." line)
