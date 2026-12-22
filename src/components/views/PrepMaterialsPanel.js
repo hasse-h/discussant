@@ -363,7 +363,7 @@ export class PrepMaterialsPanel extends LitElement {
                     @dragleave=${this._onDragLeave}
                     @drop=${this._onDrop}
                 >
-                    Drop .txt, .md, .pdf, .docx, .csv or .json files here
+                    Drop .txt, .md, .html, .pdf, .docx, .csv or .json files here
                 </div>
 
                 ${

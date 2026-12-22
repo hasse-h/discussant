@@ -258,3 +258,18 @@ test('add-files IPC rejects paths inside the app data directory', async () => {
     assert.equal(traversal.success, false);
     assert.equal(prep.isInsideAppDataDir(fx('notes.txt')), false);
 });
+
+test('parses html and htm while stripping scripts and styles', async () => {
+    fs.writeFileSync(
+        fx('page.html'),
+        '<!doctype html><html><head><style>body{color:red}</style><script>alert(1)</script></head><body><h1>Architecture &amp; Notes</h1><p>Latency &lt; 2s</p></body></html>'
+    );
+    fs.writeFileSync(fx('brief.htm'), '<div>Pricing&#58; &quot;Enterprise&quot;</div>');
+    const htmlRes = await prep.parseFile(fx('page.html'));
+    assert.match(htmlRes.text, /Architecture & Notes/);
+    assert.match(htmlRes.text, /Latency < 2s/);
+    assert.ok(!htmlRes.text.includes('alert(1)'));
+    assert.ok(!htmlRes.text.includes('color:red'));
+    const htmRes = await prep.parseFile(fx('brief.htm'));
+    assert.equal(htmRes.text, 'Pricing: "Enterprise"');
+});

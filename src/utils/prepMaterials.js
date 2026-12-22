@@ -12,7 +12,7 @@ const MAX_NOTES_CHARS = 20000;
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const PREVIEW_CHARS = 200;
 const MIN_ITEM_CHARS = 200; // below this much remaining budget a truncated item is a useless stub
-const SUPPORTED_EXTS = ['txt', 'md', 'markdown', 'pdf', 'docx', 'csv', 'json'];
+const SUPPORTED_EXTS = ['txt', 'md', 'markdown', 'html', 'htm', 'pdf', 'docx', 'csv', 'json'];
 
 function getPrepDir() {
     if (process.env.DISCUSSANT_PREP_DIR) return process.env.DISCUSSANT_PREP_DIR;
@@ -77,12 +77,35 @@ function truncate(text, max) {
     return { text: `${text.slice(0, max)}\n[... truncated: showing ${max} of ${text.length} characters]`, truncated: true };
 }
 
+function stripHtml(html) {
+    const named = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+    return html
+        .replace(/<!--([\s\S]*?)-->/g, " ")
+        .replace(/<(script|style|noscript|svg|template)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+        .replace(/<(?:br|hr)\b[^>]*\/?>/gi, "\n")
+        .replace(/<\/(?:p|div|li|tr|h[1-6]|section|article|header|footer|blockquote|pre)>/gi, "\n")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (m, code) => {
+            const lc = code.toLowerCase();
+            if (named[lc]) return named[lc];
+            const n = lc.startsWith("#x") ? parseInt(lc.slice(2), 16) : parseInt(lc.slice(1), 10);
+            return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : m;
+        })
+        .replace(/[ \t\f\v]+/g, " ")
+        .replace(/ *\n */g, "\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+}
+
 async function extractText(filePath, ext) {
     switch (ext) {
         case 'txt':
         case 'md':
         case 'markdown':
             return decodeText(fs.readFileSync(filePath));
+        case 'html':
+        case 'htm':
+            return stripHtml(decodeText(fs.readFileSync(filePath)));
         case 'csv':
             return decodeText(fs.readFileSync(filePath)).replace(/\r\n?/g, '\n');
         case 'json': {
