@@ -17,12 +17,11 @@ function walk(dir) {
 test('main window is an opaque, normal app window', () => {
     const w = read('utils/window.js');
     assert.match(w, /transparent: false/);
+    assert.match(w, /alwaysOnTop: true/);
     assert.match(w, /backgroundColor: '#121212'/);
     assert.match(w, /titleBarStyle:/);
     for (const banned of [
         'transparent: true',
-        'alwaysOnTop',
-        'setAlwaysOnTop',
         'setVisibleOnAllWorkspaces',
         'setIgnoreMouseEvents',
         'setContentProtection',

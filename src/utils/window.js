@@ -16,6 +16,7 @@ function createWindow(sendToRenderer, geminiSessionRef) {
         minWidth: MIN_WINDOW_SIZE.width,
         minHeight: MIN_WINDOW_SIZE.height,
         resizable: true,
+        alwaysOnTop: true,
         transparent: false,
         backgroundColor: '#121212',
         titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
