@@ -13,6 +13,12 @@ const LOCAL_LLM_PRESETS = [
     { value: 'unsloth/Qwen3.5-35B-A3B-GGUF:Q4_K_M', label: 'Qwen 3.5 35B-A3B Q4 — 22.92 GB · Largest' },
 ];
 
+const SUBTITLES = {
+    vertex: 'Real-time meeting Q&A powered by Vertex AI Gemini Live',
+    byok: 'Bring your own API keys',
+    local: 'Run models locally on your machine',
+};
+
 export class MainView extends LitElement {
     static styles = css`
         * {
@@ -183,6 +189,36 @@ export class MainView extends LitElement {
             gap: var(--space-md);
             padding: 14px;
             border-top: 1px solid var(--border);
+        }
+
+        .vertex-summary {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            padding: var(--space-sm) var(--space-md);
+        }
+
+        .vertex-summary-row {
+            display: flex;
+            justify-content: space-between;
+            gap: var(--space-md);
+            font-size: var(--font-size-sm);
+        }
+
+        .vertex-key {
+            color: var(--text-muted);
+        }
+
+        .vertex-val {
+            color: var(--text-primary);
+            font-family: var(--font-mono);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .prep-section:empty {
+            display: none;
         }
 
         .config-note {
@@ -692,6 +728,7 @@ export class MainView extends LitElement {
         whisperDownloading: { type: Boolean },
         downloadProgress: { type: Object },
         onCancelDownload: { type: Function },
+        onOpenAiSettings: { type: Function },
         // Internal state
         _mode: { state: true },
         _token: { state: true },
@@ -715,14 +752,16 @@ export class MainView extends LitElement {
         super();
         this.onStart = () => {};
         this.onExternalLink = () => {};
-        this.selectedProfile = 'interview';
+        this.selectedProfile = 'discussant';
         this.onProfileChange = () => {};
         this.isInitializing = false;
         this.whisperDownloading = false;
         this.downloadProgress = { active: false, label: '', percentage: null };
         this.onCancelDownload = () => {};
+        this.onOpenAiSettings = () => {};
 
-        this._mode = 'byok';
+        this._mode = 'vertex';
+        this._vertex = { project: '', location: 'eu', model: 'gemini-3.8-live' };
         this._token = '';
         this._geminiKey = '';
         this._groqKey = '';
@@ -755,7 +794,7 @@ export class MainView extends LitElement {
                 cheatingDaddy.storage.getCredentials().catch(() => ({})),
             ]);
 
-            const storedMode = prefs.providerMode || 'byok';
+            const storedMode = prefs.providerMode || 'vertex';
             this._mode = storedMode === 'cloud' ? 'byok' : storedMode;
 
             if (storedMode === 'cloud') {
@@ -776,6 +815,12 @@ export class MainView extends LitElement {
             this._localLlmModel = prefs.localLlmModel || 'unsloth/Qwen3.5-4B-GGUF:Q4_K_M';
             this._useCustomLocalLlmModel = !LOCAL_LLM_PRESETS.some(preset => preset.value === this._localLlmModel);
             this._whisperModel = prefs.whisperModel || 'tiny.en';
+
+            this._vertex = {
+                project: prefs.vertexProject || '',
+                location: prefs.vertexLocation || 'eu',
+                model: prefs.vertexModel || 'gemini-3.8-live',
+            };
 
             this.requestUpdate();
         } catch (e) {
@@ -1115,7 +1160,7 @@ export class MainView extends LitElement {
                         : ''
                 }
                 <span class="btn-label">
-                    ${isDownloading ? (hasPercentage ? `${percentage}%` : 'Preparing...') : 'Start Session'}
+                    ${isDownloading ? (hasPercentage ? `${percentage}%` : 'Preparing...') : 'Start Listening'}
                     ${isDownloading ? '' : html`<span class="shortcut-hint">${isMac ? cmdIcon : ctrlIcon}${enterIcon}</span>`}
                 </span>
             </button>
@@ -1243,6 +1288,34 @@ export class MainView extends LitElement {
         `;
     }
 
+    // ── Vertex AI mode (default) ──
+
+    _renderVertexMode() {
+        const v = this._vertex;
+        return html`
+            <div class="config-section vertex-summary">
+                <div class="vertex-summary-row">
+                    <span class="vertex-key">Project</span><span class="vertex-val">${v.project || 'auto-detect (gcloud)'}</span>
+                </div>
+                <div class="vertex-summary-row"><span class="vertex-key">Region</span><span class="vertex-val">${v.location}</span></div>
+                <div class="vertex-summary-row"><span class="vertex-key">Model</span><span class="vertex-val">${v.model}</span></div>
+                <div class="form-hint"><span class="link" @click=${() => this.onOpenAiSettings()}>Open AI Settings</span></div>
+            </div>
+
+            <section class="prep-section">
+                <prep-materials-panel></prep-materials-panel>
+            </section>
+
+            ${this._renderStartButton()} ${this._renderDivider()}
+
+            <div class="mode-links">
+                <button class="mode-link" @click=${() => this._saveMode('byok')}>Use own API keys</button>
+                <button class="mode-link" @click=${() => this._saveMode('vertex')}>Use Vertex AI</button>
+                <button class="mode-link" @click=${() => this._saveMode('local')}>Use local AI</button>
+            </div>
+        `;
+    }
+
     // ── Local AI mode ──
 
     _renderLocalMode() {
@@ -1311,6 +1384,7 @@ export class MainView extends LitElement {
             <!-- Cloud promo intentionally removed from the active UI. -->
 
             <div class="mode-links">
+                <button class="mode-link" @click=${() => this._saveMode('vertex')}>Use Vertex AI</button>
                 <button class="mode-link" @click=${() => this._saveMode('byok')}>Use own API keys</button>
             </div>
         `;
@@ -1335,16 +1409,21 @@ export class MainView extends LitElement {
                     this._mode === 'local'
                         ? html`
                               <div class="title-row">
-                                  <div class="page-title">Cheating Daddy <span class="mode-suffix">Local AI</span></div>
+                                  <div class="page-title">Discussant <span class="mode-suffix">Local AI</span></div>
                                   <button class="help-btn" @click=${this._openLocalHelp} aria-label="Open Local AI help">${helpIcon}</button>
                               </div>
                           `
-                        : html` <div class="page-title">${html`Cheating Daddy <span class="mode-suffix">BYOK</span>`}</div> `
+                        : html`
+                              <div class="page-title">
+                                  Discussant <span class="mode-suffix">${this._mode === 'byok' ? 'BYOK' : 'Vertex AI'}</span>
+                              </div>
+                          `
                 }
-                <div class="page-subtitle">${this._mode === 'byok' ? 'Bring your own API keys' : 'Run models locally on your machine'}</div>
+                <div class="page-subtitle">${SUBTITLES[this._mode] || SUBTITLES.vertex}</div>
 
                 <!-- Cloud mode render branch intentionally disabled. -->
-                ${this._mode === 'byok' ? this._renderByokMode() : ''} ${this._mode === 'local' ? this._renderLocalMode() : ''}
+                ${this._mode === 'vertex' ? this._renderVertexMode() : ''} ${this._mode === 'byok' ? this._renderByokMode() : ''}
+                ${this._mode === 'local' ? this._renderLocalMode() : ''}
             </div>
             ${this._mode === 'local' && this._showLocalHelp ? this._renderLocalHelp(closeIcon) : ''}
         `;
@@ -1363,7 +1442,7 @@ export class MainView extends LitElement {
                         <div class="help-section">
                             <div class="help-section-title">Native local AI</div>
                             <div class="help-section-text">
-                                Cheating Daddy runs llama.cpp and whisper.cpp directly. Everything stays on your computer — no external AI service or
+                                Discussant runs llama.cpp and whisper.cpp directly. Everything stays on your computer — no external AI service or
                                 Ollama installation is required.
                             </div>
                         </div>
@@ -1372,7 +1451,7 @@ export class MainView extends LitElement {
                             <div class="help-section-title">Automatic setup</div>
                             <div class="help-section-text">
                                 The correct native runners, selected Whisper model, and language model are downloaded and checksum-verified on first
-                                use. They are stored in the Cheating Daddy config directory.
+                                use. They are stored in the Discussant config directory.
                             </div>
                         </div>
 

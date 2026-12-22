@@ -1,8 +1,8 @@
 {
-    "name": "cheating-daddy",
-    "productName": "cheating-daddy",
+    "name": "discussant",
+    "productName": "Discussant",
     "version": "0.9.0",
-    "description": "Free, open-source desktop AI assistant for live interviews, meetings and calls. Real-time answers from your screen and audio, hidden from screen sharing.",
+    "description": "Real-time meeting Q&A assistant powered by Vertex AI Gemini Live. Fork of sohzm/cheating-daddy (GPL-3.0).",
     "main": "src/index.js",
     "scripts": {
         "start": "electron-forge start",
@@ -12,18 +12,11 @@
         "lint": "echo \"No linting configured\""
     },
     "keywords": [
-        "ai-interview-assistant",
-        "interview-copilot",
         "meeting-assistant",
-        "ai-assistant",
         "real-time",
-        "cluely-alternative",
-        "final-round-ai-alternative",
-        "interview-coder-alternative",
-        "coding-interview",
-        "leetcode",
+        "vertex-ai",
+        "gemini-live",
         "electron",
-        "gemini",
         "open-source"
     ],
     "author": {
@@ -49,5 +42,8 @@
         "@reforged/maker-appimage": "^5.0.0",
         "electron": "^30.0.5"
     },
-    "homepage": "https://cheatingdaddy.com"
+    "homepage": "https://github.com/sohzm/cheating-daddy",
+    "contributors": [
+        "Discussant contributors"
+    ]
 }

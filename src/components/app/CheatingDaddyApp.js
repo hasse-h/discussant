@@ -397,7 +397,7 @@ export class CheatingDaddyApp extends LitElement {
         this.startTime = null;
         this.isRecording = false;
         this.sessionActive = false;
-        this.selectedProfile = 'interview';
+        this.selectedProfile = 'discussant';
         this.selectedLanguage = 'en-US';
         this.selectedScreenshotInterval = '5';
         this.selectedImageQuality = 'medium';
@@ -421,23 +421,10 @@ export class CheatingDaddyApp extends LitElement {
     }
 
     async _checkForUpdates() {
+        // Discussant has no release feed yet; the upstream cheating-daddy feed would advertise a different app.
         try {
             this._localVersion = await cheatingDaddy.getVersion();
             this.requestUpdate();
-
-            const res = await fetch('https://raw.githubusercontent.com/sohzm/cheating-daddy/refs/heads/master/package.json');
-            if (!res.ok) return;
-            const remote = await res.json();
-            const remoteVersion = remote.version;
-
-            const toNum = v => v.split('.').map(Number);
-            const [rMaj, rMin, rPatch] = toNum(remoteVersion);
-            const [lMaj, lMin, lPatch] = toNum(this._localVersion);
-
-            if (rMaj > lMaj || (rMaj === lMaj && rMin > lMin) || (rMaj === lMaj && rMin === lMin && rPatch > lPatch)) {
-                this._updateAvailable = true;
-                this.requestUpdate();
-            }
         } catch (e) {
             // silently ignore
         }
@@ -448,7 +435,7 @@ export class CheatingDaddyApp extends LitElement {
             const [config, prefs] = await Promise.all([cheatingDaddy.storage.getConfig(), cheatingDaddy.storage.getPreferences()]);
 
             this.currentView = config.onboarded ? 'main' : 'onboarding';
-            this.selectedProfile = prefs.selectedProfile || 'interview';
+            this.selectedProfile = prefs.selectedProfile || 'discussant';
             this.selectedLanguage = prefs.selectedLanguage || 'en-US';
             this.selectedScreenshotInterval = prefs.selectedScreenshotInterval || '5';
             this.selectedImageQuality = prefs.selectedImageQuality || 'medium';
@@ -597,9 +584,23 @@ export class CheatingDaddyApp extends LitElement {
 
     async handleStart() {
         const prefs = await cheatingDaddy.storage.getPreferences();
-        const providerMode = prefs.providerMode === 'cloud' ? 'byok' : prefs.providerMode || 'byok';
+        const providerMode = prefs.providerMode === 'cloud' ? 'byok' : prefs.providerMode || 'vertex';
 
-        if (providerMode === 'cloud') {
+        if (providerMode === 'vertex') {
+            // Contract with the Vertex backend (src/utils/gemini.js): main process reads vertex* prefs itself.
+            const { ipcRenderer } = window.require('electron');
+            const success = await ipcRenderer.invoke('initialize-vertex', this.selectedProfile, this.selectedLanguage).catch(err => {
+                console.error('Vertex init failed:', err);
+                return false;
+            });
+            if (!success) {
+                this.setStatus('error');
+                const mainView = this.shadowRoot.querySelector('main-view');
+                if (mainView && mainView.triggerApiKeyError) mainView.triggerApiKeyError();
+                return;
+            }
+            this.setStatus('Live');
+        } else if (providerMode === 'cloud') {
             const creds = await cheatingDaddy.storage.getCredentials();
             if (!creds.cloudToken || creds.cloudToken.trim() === '') {
                 const mainView = this.shadowRoot.querySelector('main-view');
@@ -655,7 +656,7 @@ export class CheatingDaddyApp extends LitElement {
     async handleAPIKeyHelp() {
         if (window.require) {
             const { ipcRenderer } = window.require('electron');
-            await ipcRenderer.invoke('open-external', 'https://cheatingdaddy.com/help/api-key');
+            await ipcRenderer.invoke('open-external', 'https://aistudio.google.com/apikey');
         }
     }
 
@@ -755,6 +756,7 @@ export class CheatingDaddyApp extends LitElement {
                         .whisperDownloading=${this._whisperDownloading}
                         .downloadProgress=${this._localAiDownloadProgress}
                         .onCancelDownload=${() => this.handleCancelLocalDownload()}
+                        .onOpenAiSettings=${() => this.navigate('ai-customize')}
                     ></main-view>
                 `;
 
@@ -797,6 +799,7 @@ export class CheatingDaddyApp extends LitElement {
                         .responses=${this.responses}
                         .currentResponseIndex=${this.currentResponseIndex}
                         .selectedProfile=${this.selectedProfile}
+                        .statusText=${this.statusText}
                         .onSendText=${msg => this.handleSendText(msg)}
                         .shouldAnimateResponse=${this.shouldAnimateResponse}
                         @response-index-changed=${this.handleResponseIndexChanged}
@@ -829,7 +832,7 @@ export class CheatingDaddyApp extends LitElement {
             },
             {
                 id: 'ai-customize',
-                label: 'AI Customization',
+                label: 'AI Settings',
                 icon: html`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24">
                     <path
                         fill="none"
@@ -890,7 +893,7 @@ export class CheatingDaddyApp extends LitElement {
         return html`
             <div class="sidebar ${this._isLiveMode() ? 'hidden' : ''}">
                 <div class="sidebar-brand">
-                    <h1>Cheating Daddy</h1>
+                    <h1>Discussant</h1>
                 </div>
                 <nav class="sidebar-nav">
                     ${items.map(
@@ -934,6 +937,7 @@ export class CheatingDaddyApp extends LitElement {
         if (!this._isLiveMode()) return '';
 
         const profileLabels = {
+            discussant: 'Meeting Q&A',
             interview: 'Interview',
             sales: 'Sales Call',
             meeting: 'Meeting',

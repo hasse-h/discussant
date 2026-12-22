@@ -312,8 +312,8 @@ export class OnboardingView extends LitElement {
         if (this.currentSlide === 0) {
             return html`
                 <div class="slide">
-                    <div class="slide-title">Cheating Daddy</div>
-                    <div class="slide-text">Real-time AI that listens, watches, and helps during interviews, meetings, and exams.</div>
+                    <div class="slide-title">Discussant</div>
+                    <div class="slide-text">Listens to your meeting and answers the other party's questions in real time.</div>
                     <div class="actions">
                         <button class="btn-primary" @click=${() => { this.currentSlide = 1; }}>Continue</button>
                     </div>
@@ -324,10 +324,10 @@ export class OnboardingView extends LitElement {
         return html`
             <div class="slide">
                 <div class="slide-title">Add context</div>
-                <div class="slide-text">Paste your resume or any info the AI should know. You can skip this and add it later.</div>
+                <div class="slide-text">Paste background the AI should know: agenda, product facts, your role. You can skip this and add it later.</div>
                 <textarea
                     class="context-input"
-                    placeholder="Resume, job description, notes..."
+                    placeholder="Agenda, key facts, notes..."
                     .value=${this.contextText}
                     @input=${this.handleContextInput}
                 ></textarea>
