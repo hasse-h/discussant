@@ -51,8 +51,9 @@ const DEFAULT_LIMITS = {
     data: [], // Array of { date: 'YYYY-MM-DD', flash: { count }, flashLite: { count }, groq: { 'qwen3-32b': { chars, limit }, 'gpt-oss-120b': { chars, limit }, 'gpt-oss-20b': { chars, limit } }, gemini: { 'gemma-4-26b-a4b-it': { chars } } }
 };
 
-// Get the config directory path based on OS
+// Get the config directory path based on OS (DISCUSSANT_CONFIG_DIR overrides it, used by tests)
 function getConfigDir() {
+    if (process.env.DISCUSSANT_CONFIG_DIR) return process.env.DISCUSSANT_CONFIG_DIR;
     const platform = os.platform();
     let configDir;
 
@@ -92,50 +93,49 @@ function getHistoryDir() {
     return path.join(getConfigDir(), 'history');
 }
 
-// Helper to read JSON file safely
+// Helper to read JSON file safely. A corrupt file is moved aside to <file>.corrupt.<ts>.bak so only it resets.
 function readJsonFile(filePath, defaultValue) {
+    let data;
     try {
-        if (fs.existsSync(filePath)) {
-            const data = fs.readFileSync(filePath, 'utf8');
-            return JSON.parse(data);
-        }
+        data = fs.readFileSync(filePath, 'utf8');
     } catch (error) {
-        console.warn(`Error reading ${filePath}:`, error.message);
+        if (error.code !== 'ENOENT') console.warn(`Error reading ${filePath}:`, error.message);
+        return defaultValue;
     }
-    return defaultValue;
+    try {
+        return JSON.parse(data);
+    } catch (error) {
+        const backupPath = `${filePath}.corrupt.${Date.now()}.bak`;
+        console.warn(`Corrupt JSON in ${filePath} (${error.message}); moved to ${backupPath}`);
+        try {
+            fs.renameSync(filePath, backupPath);
+        } catch (renameError) {
+            console.error(`Could not back up ${filePath}:`, renameError.message);
+        }
+        return defaultValue;
+    }
 }
 
-// Helper to write JSON file safely
-function writeJsonFile(filePath, data) {
+// Helper to write JSON file atomically (temp file in the same dir + rename)
+function writeJsonFile(filePath, data, mode = 0o644) {
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     try {
-        const dir = path.dirname(filePath);
-        if (!fs.existsSync(dir)) {
-            fs.mkdirSync(dir, { recursive: true });
-        }
-        fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), { encoding: 'utf8', mode });
+        fs.renameSync(tmpPath, filePath);
         return true;
     } catch (error) {
         console.error(`Error writing ${filePath}:`, error.message);
+        fs.rmSync(tmpPath, { force: true });
         return false;
     }
 }
 
-// Check if we need to reset (no configVersion or wrong version)
-function needsReset() {
-    const configPath = getConfigPath();
-    if (!fs.existsSync(configPath)) {
-        return true;
-    }
-
-    try {
-        const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-        return !config.configVersion || config.configVersion !== CONFIG_VERSION;
-    } catch {
-        return true;
-    }
+function writeCredentialsFile(data) {
+    return writeJsonFile(getCredentialsPath(), data, 0o600);
 }
 
-// Wipe and reinitialize the config directory
+// Wipe and reinitialize the config directory. Only for an explicit user "clear all data".
 function resetConfigDir() {
     const configDir = getConfigDir();
 
@@ -152,7 +152,7 @@ function resetConfigDir() {
 
     // Initialize with defaults
     writeJsonFile(getConfigPath(), DEFAULT_CONFIG);
-    writeJsonFile(getCredentialsPath(), DEFAULT_CREDENTIALS);
+    writeCredentialsFile(DEFAULT_CREDENTIALS);
     writeJsonFile(getPreferencesPath(), DEFAULT_PREFERENCES);
 
     console.log('Config directory initialized with defaults');
@@ -160,14 +160,23 @@ function resetConfigDir() {
 
 // Initialize storage - call this on app startup
 function initializeStorage() {
-    if (needsReset()) {
-        resetConfigDir();
+    fs.mkdirSync(getHistoryDir(), { recursive: true });
+
+    // Migrate instead of resetting: keep saved values, fill in new defaults, stamp the current version
+    const config = readJsonFile(getConfigPath(), null);
+    if (!config || config.configVersion !== CONFIG_VERSION) {
+        writeJsonFile(getConfigPath(), { ...DEFAULT_CONFIG, ...config, configVersion: CONFIG_VERSION });
+    }
+
+    const credentials = readJsonFile(getCredentialsPath(), null);
+    if (!credentials) {
+        writeCredentialsFile(DEFAULT_CREDENTIALS);
     } else {
-        // Ensure history directory exists
-        const historyDir = getHistoryDir();
-        if (!fs.existsSync(historyDir)) {
-            fs.mkdirSync(historyDir, { recursive: true });
-        }
+        fs.chmodSync(getCredentialsPath(), 0o600); // tighten files written by older versions
+    }
+
+    if (!readJsonFile(getPreferencesPath(), null)) {
+        writeJsonFile(getPreferencesPath(), DEFAULT_PREFERENCES);
     }
 }
 
@@ -199,7 +208,7 @@ function getCredentials() {
 function setCredentials(credentials) {
     const current = getCredentials();
     const updated = { ...current, ...credentials };
-    return writeJsonFile(getCredentialsPath(), updated);
+    return writeCredentialsFile(updated);
 }
 
 function getApiKey() {
@@ -400,6 +409,8 @@ function getModelForToday() {
 // ============ HISTORY ============
 
 function getSessionPath(sessionId) {
+    // sessionId comes over IPC; anything but digits could traverse out of the history dir
+    if (!/^\d+$/.test(String(sessionId))) throw new Error('Invalid sessionId');
     return path.join(getHistoryDir(), `${sessionId}.json`);
 }
 

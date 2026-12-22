@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 
 // Convert raw PCM to WAV format for easier playback and verification
 function pcmToWav(pcmBuffer, outputPath, sampleRate = 24000, channels = 1, bitDepth = 16) {
@@ -83,10 +84,10 @@ function analyzeAudioBuffer(buffer, label = 'Audio') {
     };
 }
 
-// Save audio buffer with metadata for debugging
+// Save audio buffer with metadata for debugging; no-op unless DEBUG_AUDIO is set
 function saveDebugAudio(buffer, type, timestamp = Date.now()) {
-    const homeDir = require('os').homedir();
-    const debugDir = path.join(homeDir, 'cheating-daddy-debug');
+    if (!process.env.DEBUG_AUDIO) return null;
+    const debugDir = path.join(os.tmpdir(), 'discussant-debug');
 
     if (!fs.existsSync(debugDir)) {
         fs.mkdirSync(debugDir, { recursive: true });

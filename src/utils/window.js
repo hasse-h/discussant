@@ -1,17 +1,18 @@
-const { BrowserWindow, globalShortcut, ipcMain } = require('electron');
+const { app, BrowserWindow, desktopCapturer, dialog, session } = require('electron');
 const path = require('node:path');
 const storage = require('../storage');
+const { findShortcutAction } = require('./shortcuts');
 
 const DEFAULT_MAIN_WINDOW_SIZE = { width: 1100, height: 800 };
 const MIN_WINDOW_SIZE = { width: 700, height: 320 };
 
-function createWindow(sendToRenderer, geminiSessionRef) {
-    let windowWidth = DEFAULT_MAIN_WINDOW_SIZE.width;
-    let windowHeight = DEFAULT_MAIN_WINDOW_SIZE.height;
+// Shortcuts only fire while a Discussant window is focused (before-input-event), never system-wide.
+let currentKeybinds = getDefaultKeybinds();
 
+function createWindow(sendToRenderer, geminiSessionRef) {
     const mainWindow = new BrowserWindow({
-        width: windowWidth,
-        height: windowHeight,
+        width: DEFAULT_MAIN_WINDOW_SIZE.width,
+        height: DEFAULT_MAIN_WINDOW_SIZE.height,
         minWidth: MIN_WINDOW_SIZE.width,
         minHeight: MIN_WINDOW_SIZE.height,
         resizable: true,
@@ -19,44 +20,47 @@ function createWindow(sendToRenderer, geminiSessionRef) {
         backgroundColor: '#121212',
         titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
         webPreferences: {
-            nodeIntegration: true,
-            contextIsolation: false, // TODO: change to true
+            preload: path.join(__dirname, '../preload.js'),
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
             backgroundThrottling: false,
-            enableBlinkFeatures: 'GetDisplayMedia',
             webSecurity: true,
             allowRunningInsecureContent: false,
         },
     });
 
-    const { session, desktopCapturer } = require('electron');
     session.defaultSession.setDisplayMediaRequestHandler(
         (request, callback) => {
-            desktopCapturer.getSources({ types: ['screen'] }).then(sources => {
-                callback({ video: sources[0], audio: 'loopback' });
-            });
+            desktopCapturer
+                .getSources({ types: ['screen'] })
+                .then(sources => {
+                    // No screen source (permission denied or headless): deny instead of passing undefined.
+                    if (!sources.length) return callback({});
+                    callback({ video: sources[0], audio: 'loopback' });
+                })
+                .catch(error => {
+                    console.error('Screen source lookup failed:', error);
+                    callback({});
+                });
         },
         { useSystemPicker: true }
     );
 
-    mainWindow.loadFile(path.join(__dirname, '../index.html'));
+    const { webContents } = mainWindow;
+    webContents.on('will-navigate', event => event.preventDefault());
+    webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
-    // After window is created, initialize keybinds
-    mainWindow.webContents.once('dom-ready', () => {
-        setTimeout(() => {
-            const defaultKeybinds = getDefaultKeybinds();
-            let keybinds = defaultKeybinds;
-
-            // Load keybinds from storage
-            const savedKeybinds = storage.getKeybinds();
-            if (savedKeybinds) {
-                keybinds = { ...defaultKeybinds, ...savedKeybinds };
-            }
-
-            updateGlobalShortcuts(keybinds, mainWindow, sendToRenderer, geminiSessionRef);
-        }, 150);
+    webContents.on('before-input-event', (event, input) => {
+        const action = findShortcutAction(input, currentKeybinds);
+        if (!action) return;
+        event.preventDefault();
+        handleShortcutAction(action, mainWindow, sendToRenderer, geminiSessionRef);
     });
 
-    setupWindowIpcHandlers(mainWindow, sendToRenderer, geminiSessionRef);
+    updateKeybinds(storage.getKeybinds());
+
+    mainWindow.loadFile(path.join(__dirname, '../index.html'));
 
     return mainWindow;
 }
@@ -73,127 +77,90 @@ function getDefaultKeybinds() {
     };
 }
 
-function updateGlobalShortcuts(keybinds, mainWindow, sendToRenderer, geminiSessionRef) {
-    console.log('Updating global shortcuts with:', keybinds);
-
-    // Unregister all existing shortcuts
-    globalShortcut.unregisterAll();
-
-    // Register next step shortcut (either starts session or takes screenshot based on view)
-    if (keybinds.nextStep) {
-        try {
-            globalShortcut.register(keybinds.nextStep, async () => {
-                console.log('Next step shortcut triggered');
-                try {
-                    // Determine the shortcut key format
-                    const isMac = process.platform === 'darwin';
-                    const shortcutKey = isMac ? 'cmd+enter' : 'ctrl+enter';
-
-                    // Use the new handleShortcut function
-                    mainWindow.webContents.executeJavaScript(`
-                        cheatingDaddy.handleShortcut('${shortcutKey}');
-                    `);
-                } catch (error) {
-                    console.error('Error handling next step shortcut:', error);
-                }
-            });
-            console.log(`Registered nextStep: ${keybinds.nextStep}`);
-        } catch (error) {
-            console.error(`Failed to register nextStep (${keybinds.nextStep}):`, error);
+// Accepts untrusted renderer input: only known actions with short string accelerators are kept.
+function updateKeybinds(newKeybinds) {
+    const defaults = getDefaultKeybinds();
+    const next = { ...defaults };
+    if (newKeybinds && typeof newKeybinds === 'object') {
+        for (const action of Object.keys(defaults)) {
+            const value = newKeybinds[action];
+            if (typeof value === 'string' && value.length <= 64) next[action] = value;
         }
     }
+    currentKeybinds = next;
+    return currentKeybinds;
+}
 
-    // Register previous response shortcut
-    if (keybinds.previousResponse) {
-        try {
-            globalShortcut.register(keybinds.previousResponse, () => {
-                console.log('Previous response shortcut triggered');
-                sendToRenderer('navigate-previous-response');
-            });
-            console.log(`Registered previousResponse: ${keybinds.previousResponse}`);
-        } catch (error) {
-            console.error(`Failed to register previousResponse (${keybinds.previousResponse}):`, error);
-        }
-    }
-
-    // Register next response shortcut
-    if (keybinds.nextResponse) {
-        try {
-            globalShortcut.register(keybinds.nextResponse, () => {
-                console.log('Next response shortcut triggered');
-                sendToRenderer('navigate-next-response');
-            });
-            console.log(`Registered nextResponse: ${keybinds.nextResponse}`);
-        } catch (error) {
-            console.error(`Failed to register nextResponse (${keybinds.nextResponse}):`, error);
-        }
-    }
-
-    // Register scroll up shortcut
-    if (keybinds.scrollUp) {
-        try {
-            globalShortcut.register(keybinds.scrollUp, () => {
-                console.log('Scroll up shortcut triggered');
-                sendToRenderer('scroll-response-up');
-            });
-            console.log(`Registered scrollUp: ${keybinds.scrollUp}`);
-        } catch (error) {
-            console.error(`Failed to register scrollUp (${keybinds.scrollUp}):`, error);
-        }
-    }
-
-    // Register scroll down shortcut
-    if (keybinds.scrollDown) {
-        try {
-            globalShortcut.register(keybinds.scrollDown, () => {
-                console.log('Scroll down shortcut triggered');
-                sendToRenderer('scroll-response-down');
-            });
-            console.log(`Registered scrollDown: ${keybinds.scrollDown}`);
-        } catch (error) {
-            console.error(`Failed to register scrollDown (${keybinds.scrollDown}):`, error);
-        }
-    }
-
-    // Register emergency erase shortcut
-    if (keybinds.emergencyErase) {
-        try {
-            globalShortcut.register(keybinds.emergencyErase, () => {
-                console.log('Emergency Erase triggered!');
-                if (mainWindow && !mainWindow.isDestroyed()) {
-                    mainWindow.hide();
-
-                    if (geminiSessionRef.current) {
-                        geminiSessionRef.current.close();
-                        geminiSessionRef.current = null;
-                    }
-
-                    sendToRenderer('clear-sensitive-data');
-
-                    setTimeout(() => {
-                        const { app } = require('electron');
-                        app.quit();
-                    }, 300);
-                }
-            });
-            console.log(`Registered emergencyErase: ${keybinds.emergencyErase}`);
-        } catch (error) {
-            console.error(`Failed to register emergencyErase (${keybinds.emergencyErase}):`, error);
-        }
+function handleShortcutAction(action, mainWindow, sendToRenderer, geminiSessionRef) {
+    const isMac = process.platform === 'darwin';
+    switch (action) {
+        case 'nextStep':
+            sendToRenderer('handle-shortcut', isMac ? 'cmd+enter' : 'ctrl+enter');
+            break;
+        case 'previousResponse':
+            sendToRenderer('navigate-previous-response');
+            break;
+        case 'nextResponse':
+            sendToRenderer('navigate-next-response');
+            break;
+        case 'scrollUp':
+            sendToRenderer('scroll-response-up');
+            break;
+        case 'scrollDown':
+            sendToRenderer('scroll-response-down');
+            break;
+        case 'emergencyErase':
+            confirmEmergencyErase(mainWindow, geminiSessionRef);
+            break;
     }
 }
 
-function setupWindowIpcHandlers(mainWindow, sendToRenderer, geminiSessionRef) {
-    ipcMain.on('update-keybinds', (event, newKeybinds) => {
-        if (!mainWindow.isDestroyed()) {
-            updateGlobalShortcuts(newKeybinds, mainWindow, sendToRenderer, geminiSessionRef);
-        }
-    });
+let erasing = false;
+
+async function confirmEmergencyErase(mainWindow, geminiSessionRef) {
+    if (erasing || mainWindow.isDestroyed()) return;
+    erasing = true;
+    try {
+        const { response } = await dialog.showMessageBox(mainWindow, {
+            type: 'warning',
+            buttons: ['Cancel', 'Erase and Quit'],
+            defaultId: 0,
+            cancelId: 0,
+            title: 'Emergency erase',
+            message: 'Erase all Discussant data and quit?',
+            detail: 'This deletes settings, credentials, history, prep materials and logs. It cannot be undone.',
+        });
+        if (response !== 1) return;
+        emergencyErase(mainWindow, geminiSessionRef);
+    } finally {
+        erasing = false;
+    }
+}
+
+// Wipes in the main process so nothing depends on the renderer finishing before quit.
+function emergencyErase(mainWindow, geminiSessionRef) {
+    const { stopMacOSAudioCapture } = require('./gemini');
+    const { discussionMemory } = require('./discussionMemory');
+    const { closeTransportLog } = require('./transportLogger');
+
+    try {
+        stopMacOSAudioCapture();
+        const liveSession = geminiSessionRef.current;
+        geminiSessionRef.current = null;
+        if (liveSession) liveSession.close();
+    } catch (error) {
+        console.error('Emergency erase: closing session failed:', error);
+    }
+    // Destroy the renderer first so no in-flight save can recreate files after the wipe.
+    if (!mainWindow.isDestroyed()) mainWindow.destroy();
+    closeTransportLog();
+    discussionMemory.reset();
+    storage.clearAllData();
+    app.quit();
 }
 
 module.exports = {
     createWindow,
     getDefaultKeybinds,
-    updateGlobalShortcuts,
-    setupWindowIpcHandlers,
+    updateKeybinds,
 };

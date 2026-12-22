@@ -411,16 +411,8 @@ export class AssistantView extends LitElement {
 
     async _loadModel() {
         try {
-            const [prefs, config] = await Promise.all([cheatingDaddy.storage.getPreferences(), cheatingDaddy.storage.getConfig()]);
-            const mode = prefs.providerMode || 'vertex';
-            this._model =
-                mode === 'vertex'
-                    ? prefs.vertexMode === 'live'
-                        ? prefs.vertexModel || 'gemini-3.8-live'
-                        : prefs.vertexCascadeModel || 'gemini-helium'
-                    : mode === 'local'
-                      ? prefs.localLlmModel || ''
-                      : config.geminiLiveModel || '';
+            const prefs = await cheatingDaddy.storage.getPreferences();
+            this._model = prefs.vertexMode === 'live' ? prefs.vertexModel || 'gemini-3.8-live' : prefs.vertexCascadeModel || 'gemini-helium';
         } catch (e) {
             // badge stays empty
         }
@@ -434,10 +426,10 @@ export class AssistantView extends LitElement {
     }
 
     async _clearMemory() {
-        if (!window.require) return;
+        if (!window.electronAPI) return;
         if (!window.confirm('Clear discussion memory? Discussant will forget everything said so far in this meeting.')) return;
         try {
-            await window.require('electron').ipcRenderer.invoke('discussion-memory:clear');
+            await window.electronAPI.invoke('discussion-memory:clear');
             this._memoryTurns = 0;
             this._lastQuestion = '';
             this._heard = '';
@@ -485,7 +477,6 @@ export class AssistantView extends LitElement {
             meeting: 'Business Meeting',
             presentation: 'Presentation',
             negotiation: 'Negotiation',
-            exam: 'Exam Assistant',
         };
     }
 
@@ -502,17 +493,21 @@ export class AssistantView extends LitElement {
                 window.marked.setOptions({
                     breaks: true,
                     gfm: true,
-                    sanitize: false,
                 });
-                let rendered = window.marked.parse(content);
-                rendered = this.wrapWordsInSpans(rendered);
-                return rendered;
+                // Model output is untrusted (it can echo the other party's speech or prep files): sanitize before innerHTML.
+                const rendered = window.DOMPurify.sanitize(window.marked.parse(content));
+                return this.wrapWordsInSpans(rendered);
             } catch (error) {
                 console.warn('Error parsing markdown:', error);
-                return content;
             }
         }
-        return content;
+        return this.escapeHtml(content);
+    }
+
+    escapeHtml(text) {
+        const div = document.createElement('div');
+        div.textContent = String(text ?? '');
+        return div.innerHTML;
     }
 
     wrapWordsInSpans(html) {
@@ -586,26 +581,18 @@ export class AssistantView extends LitElement {
     connectedCallback() {
         super.connectedCallback();
 
-        if (window.require) {
-            const { ipcRenderer } = window.require('electron');
-
-            this.handlePreviousResponse = () => this.navigateToPreviousResponse();
-            this.handleNextResponse = () => this.navigateToNextResponse();
-            this.handleScrollUp = () => this.scrollResponseUp();
-            this.handleScrollDown = () => this.scrollResponseDown();
-
-            ipcRenderer.on('navigate-previous-response', this.handlePreviousResponse);
-            ipcRenderer.on('navigate-next-response', this.handleNextResponse);
-            ipcRenderer.on('scroll-response-up', this.handleScrollUp);
-            ipcRenderer.on('scroll-response-down', this.handleScrollDown);
-
-            this.handleMemoryUpdate = (_, data) => this._applyMemory(data);
-            ipcRenderer.on('discussion-memory-update', this.handleMemoryUpdate);
-            this.handleTranscript = (_, data) => (this._heard = data && typeof data.text === 'string' ? data.text : '');
-            ipcRenderer.on('transcript-update', this.handleTranscript);
+        const api = window.electronAPI;
+        if (api) {
+            this._unsubscribers = [
+                api.on('navigate-previous-response', () => this.navigateToPreviousResponse()),
+                api.on('navigate-next-response', () => this.navigateToNextResponse()),
+                api.on('scroll-response-up', () => this.scrollResponseUp()),
+                api.on('scroll-response-down', () => this.scrollResponseDown()),
+                api.on('discussion-memory-update', (_, data) => this._applyMemory(data)),
+                api.on('transcript-update', (_, data) => (this._heard = data && typeof data.text === 'string' ? data.text : '')),
+            ];
             // Snapshot for when the view mounts mid-meeting; ignored if the backend lacks the handler.
-            ipcRenderer
-                .invoke('discussion-memory:get')
+            api.invoke('discussion-memory:get')
                 .then(snap => this._applyMemory(snap && { turnCount: snap.turnCount, lastQuestion: snap.lastQuestion }))
                 .catch(() => {});
         }
@@ -614,15 +601,8 @@ export class AssistantView extends LitElement {
     disconnectedCallback() {
         super.disconnectedCallback();
 
-        if (window.require) {
-            const { ipcRenderer } = window.require('electron');
-            if (this.handlePreviousResponse) ipcRenderer.removeListener('navigate-previous-response', this.handlePreviousResponse);
-            if (this.handleNextResponse) ipcRenderer.removeListener('navigate-next-response', this.handleNextResponse);
-            if (this.handleScrollUp) ipcRenderer.removeListener('scroll-response-up', this.handleScrollUp);
-            if (this.handleScrollDown) ipcRenderer.removeListener('scroll-response-down', this.handleScrollDown);
-            if (this.handleMemoryUpdate) ipcRenderer.removeListener('discussion-memory-update', this.handleMemoryUpdate);
-            if (this.handleTranscript) ipcRenderer.removeListener('transcript-update', this.handleTranscript);
-        }
+        (this._unsubscribers || []).forEach(off => off());
+        this._unsubscribers = [];
     }
 
     async handleSendText() {

@@ -247,7 +247,6 @@ export class CustomizeView extends LitElement {
             { value: 'meeting', name: 'Business Meeting' },
             { value: 'presentation', name: 'Presentation' },
             { value: 'negotiation', name: 'Negotiation' },
-            { value: 'exam', name: 'Exam Assistant' },
         ];
     }
 
@@ -309,10 +308,7 @@ export class CustomizeView extends LitElement {
 
     async saveKeybinds() {
         await cheatingDaddy.storage.setKeybinds(this.keybinds);
-        if (window.require) {
-            const { ipcRenderer } = window.require('electron');
-            ipcRenderer.send('update-keybinds', this.keybinds);
-        }
+        window.electronAPI.send('update-keybinds', this.keybinds);
     }
 
     handleProfileSelect(e) {
@@ -355,13 +351,10 @@ export class CustomizeView extends LitElement {
     async handleGoogleSearchChange(e) {
         this.googleSearchEnabled = e.target.checked;
         await cheatingDaddy.storage.updatePreference('googleSearchEnabled', this.googleSearchEnabled);
-        if (window.require) {
-            try {
-                const { ipcRenderer } = window.require('electron');
-                await ipcRenderer.invoke('update-google-search-setting', this.googleSearchEnabled);
-            } catch (error) {
-                console.error('Failed to notify main process:', error);
-            }
+        try {
+            await window.electronAPI.invoke('update-google-search-setting', this.googleSearchEnabled);
+        } catch (error) {
+            console.error('Failed to notify main process:', error);
         }
         this.requestUpdate();
     }
@@ -436,10 +429,7 @@ export class CustomizeView extends LitElement {
     async resetKeybinds() {
         this.keybinds = this.getDefaultKeybinds();
         await cheatingDaddy.storage.setKeybinds(null);
-        if (window.require) {
-            const { ipcRenderer } = window.require('electron');
-            ipcRenderer.send('update-keybinds', this.keybinds);
-        }
+        window.electronAPI.send('update-keybinds', this.keybinds);
         this.requestUpdate();
     }
 
@@ -469,10 +459,7 @@ export class CustomizeView extends LitElement {
             // Restore keybinds
             this.keybinds = this.getDefaultKeybinds();
             await cheatingDaddy.storage.setKeybinds(null);
-            if (window.require) {
-                const { ipcRenderer } = window.require('electron');
-                ipcRenderer.send('update-keybinds', this.keybinds);
-            }
+            window.electronAPI.send('update-keybinds', this.keybinds);
 
             // Apply to local state
             this.selectedProfile = defaults.selectedProfile;
@@ -520,10 +507,7 @@ export class CustomizeView extends LitElement {
                 this.clearStatusMessage = 'Closing application...';
                 this.requestUpdate();
                 setTimeout(async () => {
-                    if (window.require) {
-                        const { ipcRenderer } = window.require('electron');
-                        await ipcRenderer.invoke('quit-application');
-                    }
+                    await window.electronAPI.invoke('quit-application');
                 }, 1000);
             }, 2000);
         } catch (error) {

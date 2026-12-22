@@ -9,7 +9,7 @@ function formatChars(n) {
 }
 
 function ipc() {
-    return window.require('electron').ipcRenderer;
+    return window.electronAPI;
 }
 
 export class PrepMaterialsPanel extends LitElement {
@@ -330,13 +330,11 @@ export class PrepMaterialsPanel extends LitElement {
     async _onDrop(e) {
         e.preventDefault();
         this._dragging = false;
-        const { webUtils } = window.require('electron');
         const paths = [];
         const rejected = [];
         for (const file of e.dataTransfer?.files || []) {
             const ext = file.name.split('.').pop().toLowerCase();
-            // webUtils.getPathForFile replaces File.path, which Electron 32+ removes
-            const filePath = webUtils?.getPathForFile ? webUtils.getPathForFile(file) : file.path;
+            const filePath = window.electronAPI.getPathForFile(file);
             if (!ACCEPTED_EXTS.includes(ext) || !filePath) rejected.push(file.name);
             else paths.push(filePath);
         }

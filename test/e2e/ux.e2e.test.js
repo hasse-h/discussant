@@ -92,7 +92,7 @@ test('AI Settings shows Vertex Frontier Cascade defaults and model options', asy
     const selected = () => view.locator('select.control').evaluateAll(els => els.map(e => e.value));
     const optionValues = () => view.locator('option').evaluateAll(els => els.map(e => e.value));
     let values = await selected();
-    for (const v of ['vertex', 'cascade', 'gemini-transcribe-live-1', 'gemini-helium']) assert.ok(values.includes(v), `${v} selected; got ${values}`);
+    for (const v of ['cascade', 'gemini-transcribe-live-1', 'gemini-helium']) assert.ok(values.includes(v), `${v} selected; got ${values}`);
     let options = await optionValues();
     for (const v of ['gemini-4-hydrogen', 'gemini-4-neon']) assert.ok(options.includes(v), `${v} offered`);
 
@@ -114,6 +114,100 @@ test('AI Settings shows Vertex Frontier Cascade defaults and model options', asy
     const status = view.locator('.auth-status');
     await status.filter({ hasNotText: 'Connection not checked yet' }).waitFor({ timeout: 30_000 });
     console.log('  auth status:', (await status.textContent()).trim());
+    assert.deepEqual(errors, []);
+});
+
+test('renderer is sandboxed and isolated; preload exposes only an allowlisted bridge', async () => {
+    const prefs = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getLastWebPreferences());
+    assert.equal(prefs.contextIsolation, true);
+    assert.equal(prefs.nodeIntegration, false);
+    assert.equal(prefs.sandbox, true);
+
+    const r = await page.evaluate(async () => {
+        let blocked = 'allowed';
+        try {
+            await window.electronAPI.invoke('storage:get-api-key');
+        } catch (e) {
+            blocked = e.message;
+        }
+        const external = await window.electronAPI.invoke('open-external', 'file:///etc/passwd');
+        return { require: typeof window.require, process: typeof window.process, api: Object.keys(window.electronAPI).sort(), blocked, external };
+    });
+    assert.equal(r.require, 'undefined');
+    assert.equal(r.process, 'undefined');
+    assert.deepEqual(r.api, ['getPathForFile', 'invoke', 'on', 'platform', 'removeListener', 'send']);
+    assert.match(r.blocked, /not allowed/);
+    assert.equal(r.external.success, false);
+    assert.deepEqual(errors, []);
+});
+
+test('shortcuts are window-scoped: nothing registered system-wide', async () => {
+    const registered = await app.evaluate(({ globalShortcut }) =>
+        ['CommandOrControl+Enter', 'CommandOrControl+[', 'CommandOrControl+]', 'CommandOrControl+Shift+E', 'CommandOrControl+Shift+Up'].filter(a =>
+            globalShortcut.isRegistered(a)
+        )
+    );
+    assert.deepEqual(registered, []);
+});
+
+test('emergency erase asks for confirmation; cancelling keeps data and the app', async () => {
+    await app.evaluate(({ dialog }) => {
+        globalThis.__eraseDialogs = 0;
+        dialog.showMessageBox = async () => {
+            globalThis.__eraseDialogs++;
+            return { response: 0 }; // Cancel
+        };
+    });
+    await page.evaluate(() => window.cheatingDaddy.storage.updatePreference('fontSize', 21));
+    await app.evaluate(({ BrowserWindow }) => {
+        const wc = BrowserWindow.getAllWindows()[0].webContents;
+        wc.focus();
+        const modifiers = process.platform === 'darwin' ? ['meta', 'shift'] : ['control', 'shift'];
+        wc.sendInputEvent({ type: 'keyDown', keyCode: 'E', modifiers });
+        wc.sendInputEvent({ type: 'keyUp', keyCode: 'E', modifiers });
+    });
+    await new Promise(r => setTimeout(r, 300));
+    assert.equal(await app.evaluate(() => globalThis.__eraseDialogs), 1);
+    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1);
+    assert.equal((await page.evaluate(() => window.cheatingDaddy.storage.getPreferences())).fontSize, 21);
+});
+
+test('model output is sanitized before rendering (XSS)', async () => {
+    const errorsBefore = errors.length;
+    await page.evaluate(() => {
+        const appEl = document.querySelector('cheating-daddy-app');
+        appEl.currentView = 'assistant';
+        appEl.requestUpdate();
+    });
+    const payload =
+        '**hi** <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" onerror="window.__xss=1"> <svg onload="window.__xss=2"></svg>' +
+        '<script>window.__xss=3</script> [click](javascript:window.__xss=4)';
+    await app.evaluate(({ BrowserWindow }, p) => BrowserWindow.getAllWindows()[0].webContents.send('new-response', p), payload);
+    const responseHtml = () =>
+        page.evaluate(
+            () =>
+                document
+                    .querySelector('cheating-daddy-app')
+                    .shadowRoot.querySelector('assistant-view')
+                    ?.shadowRoot?.querySelector('#responseContainer')?.innerHTML || ''
+        );
+    let html = '';
+    for (let i = 0; i < 50 && !html.includes('hi'); i++) {
+        await new Promise(r => setTimeout(r, 100));
+        html = await responseHtml();
+    }
+    await new Promise(r => setTimeout(r, 200));
+    assert.equal(await page.evaluate(() => window.__xss), undefined);
+    assert.ok(html.includes('<strong>'), 'markdown still rendered');
+    for (const bad of ['onerror', 'onload', '<script', 'javascript:']) assert.ok(!html.includes(bad), `${bad} survived: ${html}`);
+    await page.evaluate(() => {
+        const appEl = document.querySelector('cheating-daddy-app');
+        appEl.currentView = 'main';
+        appEl.requestUpdate();
+    });
+    // DOMPurify parses the payload in an inert document; Chromium still reports the (blocked) inline handlers there.
+    const newErrors = errors.splice(errorsBefore);
+    for (const e of newErrors) assert.match(e, /Executing inline event handler violates the following Content Security Policy/);
     assert.deepEqual(errors, []);
 });
 

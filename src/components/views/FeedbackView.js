@@ -21,10 +21,7 @@ export class FeedbackView extends LitElement {
                     <div class="page-title">Feedback</div>
 
                     <section class="surface">
-                        <p class="about-text">
-                            Send Discussant feedback to your Discussant maintainers. Bugs that also occur in the upstream project can be reported at
-                            github.com/sohzm/cheating-daddy/issues.
-                        </p>
+                        <p class="about-text">Report Discussant bugs and feedback at https://github.com/hasse-h/discussant/issues.</p>
                     </section>
                 </div>
             </div>

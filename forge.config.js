@@ -7,23 +7,37 @@ module.exports = {
         extraResource: ['./src/assets/SystemAudioDump'],
         name: 'Discussant',
         icon: 'src/assets/logo',
-        // use `security find-identity -v -p codesigning` to find your identity
-        // for macos signing
-        // also fuck apple
-        // osxSign: {
-        //    identity: '<paste your identity here>',
-        //   optionsForFile: (filePath) => {
-        //       return {
-        //           entitlements: 'entitlements.plist',
-        //       };
-        //   },
-        // },
-        // notarize if off cuz i ran this for 6 hours and it still didnt finish
-        // osxNotarize: {
-        //    appleId: 'your apple id',
-        //    appleIdPassword: 'app specific password',
-        //    teamId: 'your team id',
-        // },
+        extendInfo: {
+            NSMicrophoneUsageDescription: 'Discussant listens to your microphone to transcribe the meeting and answer questions.',
+            NSAudioCaptureUsageDescription: 'Discussant captures system audio to transcribe the other meeting participants.',
+            NSScreenCaptureUsageDescription: 'Discussant captures the screen only when you ask it about what is shown.',
+        },
+        // Keep dev-only files out of the app bundle. Patterns are matched against paths relative to the project root.
+        ignore: [
+            /^\/\.git($|\/)/,
+            /^\/\.github($|\/)/,
+            /^\/\.vscode($|\/)/,
+            /^\/\.claude($|\/)/,
+            /^\/test($|\/)/,
+            /^\/out($|\/)/,
+            /^\/docs($|\/)/,
+            /^\/src\/assets\/old($|\/)/,
+            /^\/src\/assets\/SystemAudioDump$/, // shipped via extraResource instead
+            /^\/(CLAUDE|AGENTS|README|CHANGELOG)\.md$/,
+            /^\/\.(prettierrc|prettierignore|gitignore|editorconfig|env.*)$/,
+            /^\/entitlements\.plist$/,
+            /^\/forge\.config\.js$/,
+        ],
+        // Signing is opt-in: set DISCUSSANT_SIGN_IDENTITY to a "Developer ID Application" identity to sign with entitlements.plist.
+        // Unset, `npm run package` produces a local unsigned/ad-hoc build.
+        ...(process.env.DISCUSSANT_SIGN_IDENTITY
+            ? {
+                  osxSign: {
+                      identity: process.env.DISCUSSANT_SIGN_IDENTITY,
+                      optionsForFile: () => ({ entitlements: 'entitlements.plist' }),
+                  },
+              }
+            : {}),
     },
     rebuildConfig: {},
     makers: [

@@ -315,8 +315,6 @@ export class CheatingDaddyApp extends LitElement {
         shouldAnimateResponse: { type: Boolean },
         _storageLoaded: { state: true },
         _updateAvailable: { state: true },
-        _whisperDownloading: { state: true },
-        _localAiDownloadProgress: { state: true },
     };
 
     constructor() {
@@ -340,8 +338,6 @@ export class CheatingDaddyApp extends LitElement {
         this._storageLoaded = false;
         this._timerInterval = null;
         this._updateAvailable = false;
-        this._whisperDownloading = false;
-        this._localAiDownloadProgress = { active: false, label: '', percentage: null };
         this._localVersion = '';
 
         this._loadFromStorage();
@@ -381,33 +377,22 @@ export class CheatingDaddyApp extends LitElement {
     connectedCallback() {
         super.connectedCallback();
 
-        if (window.require) {
-            const { ipcRenderer } = window.require('electron');
-            ipcRenderer.on('new-response', (_, response) => this.addNewResponse(response));
-            ipcRenderer.on('update-response', (_, response) => this.updateCurrentResponse(response));
-            ipcRenderer.on('update-status', (_, status) => this.setStatus(status));
-            ipcRenderer.on('reconnect-failed', (_, data) => this.addNewResponse(data.message));
-            ipcRenderer.on('whisper-downloading', (_, downloading) => {
-                this._whisperDownloading = downloading;
-            });
-            ipcRenderer.on('local-ai-download-progress', (_, progress) => {
-                this._localAiDownloadProgress = progress;
-            });
+        const api = window.electronAPI;
+        if (api) {
+            this._unsubscribers = [
+                api.on('new-response', (_, response) => this.addNewResponse(response)),
+                api.on('update-response', (_, response) => this.updateCurrentResponse(response)),
+                api.on('update-status', (_, status) => this.setStatus(status)),
+                api.on('reconnect-failed', (_, data) => this.addNewResponse(data.message)),
+            ];
         }
     }
 
     disconnectedCallback() {
         super.disconnectedCallback();
         this._stopTimer();
-        if (window.require) {
-            const { ipcRenderer } = window.require('electron');
-            ipcRenderer.removeAllListeners('new-response');
-            ipcRenderer.removeAllListeners('update-response');
-            ipcRenderer.removeAllListeners('update-status');
-            ipcRenderer.removeAllListeners('reconnect-failed');
-            ipcRenderer.removeAllListeners('whisper-downloading');
-            ipcRenderer.removeAllListeners('local-ai-download-progress');
-        }
+        (this._unsubscribers || []).forEach(off => off());
+        this._unsubscribers = [];
     }
 
     // ── Timer ──
@@ -475,80 +460,30 @@ export class CheatingDaddyApp extends LitElement {
     async handleClose() {
         if (this.currentView === 'assistant') {
             cheatingDaddy.stopCapture();
-            if (window.require) {
-                const { ipcRenderer } = window.require('electron');
-                await ipcRenderer.invoke('close-session');
-            }
+            await window.electronAPI.invoke('close-session');
             this.sessionActive = false;
             this._stopTimer();
             this.currentView = 'main';
         } else {
-            if (window.require) {
-                const { ipcRenderer } = window.require('electron');
-                await ipcRenderer.invoke('quit-application');
-            }
+            await window.electronAPI.invoke('quit-application');
         }
     }
 
     // ── Session start ──
 
     async handleStart() {
-        const prefs = await cheatingDaddy.storage.getPreferences();
-        const providerMode = prefs.providerMode === 'cloud' ? 'byok' : prefs.providerMode || 'vertex';
-
-        if (providerMode === 'vertex') {
-            // Contract with the Vertex backend (src/utils/gemini.js): main process reads vertex* prefs itself.
-            const { ipcRenderer } = window.require('electron');
-            const success = await ipcRenderer.invoke('initialize-vertex', this.selectedProfile, this.selectedLanguage).catch(err => {
-                console.error('Vertex init failed:', err);
-                return false;
-            });
-            if (!success) {
-                this.setStatus('error');
-                const mainView = this.shadowRoot.querySelector('main-view');
-                if (mainView && mainView.triggerApiKeyError) mainView.triggerApiKeyError();
-                return;
-            }
-            this.setStatus('Live');
-        } else if (providerMode === 'cloud') {
-            const creds = await cheatingDaddy.storage.getCredentials();
-            if (!creds.cloudToken || creds.cloudToken.trim() === '') {
-                const mainView = this.shadowRoot.querySelector('main-view');
-                if (mainView && mainView.triggerApiKeyError) {
-                    mainView.triggerApiKeyError();
-                }
-                return;
-            }
-
-            const success = await cheatingDaddy.initializeCloud(this.selectedProfile);
-            if (!success) {
-                const mainView = this.shadowRoot.querySelector('main-view');
-                if (mainView && mainView.triggerApiKeyError) {
-                    mainView.triggerApiKeyError();
-                }
-                return;
-            }
-        } else if (providerMode === 'local') {
-            const success = await cheatingDaddy.initializeLocal(this.selectedProfile);
-            if (!success) {
-                const mainView = this.shadowRoot.querySelector('main-view');
-                if (mainView && mainView.triggerApiKeyError) {
-                    mainView.triggerApiKeyError();
-                }
-                return;
-            }
-        } else {
-            const apiKey = await cheatingDaddy.storage.getApiKey();
-            if (!apiKey || apiKey === '') {
-                const mainView = this.shadowRoot.querySelector('main-view');
-                if (mainView && mainView.triggerApiKeyError) {
-                    mainView.triggerApiKeyError();
-                }
-                return;
-            }
-
-            await cheatingDaddy.initializeGemini(this.selectedProfile, this.selectedLanguage);
+        // Contract with the Vertex backend (src/utils/gemini.js): main process reads vertex* prefs itself.
+        const success = await window.electronAPI.invoke('initialize-vertex', this.selectedProfile, this.selectedLanguage).catch(err => {
+            console.error('Vertex init failed:', err);
+            return false;
+        });
+        if (!success) {
+            this.setStatus('error');
+            const mainView = this.shadowRoot.querySelector('main-view');
+            if (mainView && mainView.triggerApiKeyError) mainView.triggerApiKeyError();
+            return;
         }
+        this.setStatus('Live');
 
         cheatingDaddy.startCapture(this.selectedScreenshotInterval, this.selectedImageQuality);
         this.responses = [];
@@ -557,24 +492,6 @@ export class CheatingDaddyApp extends LitElement {
         this.sessionActive = true;
         this.currentView = 'assistant';
         this._startTimer();
-    }
-
-    async handleCancelLocalDownload() {
-        await cheatingDaddy.cancelLocalInitialization();
-    }
-
-    async handleAPIKeyHelp() {
-        if (window.require) {
-            const { ipcRenderer } = window.require('electron');
-            await ipcRenderer.invoke('open-external', 'https://aistudio.google.com/apikey');
-        }
-    }
-
-    async handleGroqAPIKeyHelp() {
-        if (window.require) {
-            const { ipcRenderer } = window.require('electron');
-            await ipcRenderer.invoke('open-external', 'https://console.groq.com/keys');
-        }
     }
 
     // ── Settings handlers ──
@@ -606,10 +523,7 @@ export class CheatingDaddyApp extends LitElement {
     }
 
     async handleExternalLinkClick(url) {
-        if (window.require) {
-            const { ipcRenderer } = window.require('electron');
-            await ipcRenderer.invoke('open-external', url);
-        }
+        await window.electronAPI.invoke('open-external', url);
     }
 
     async handleSendText(message) {
@@ -639,18 +553,7 @@ export class CheatingDaddyApp extends LitElement {
     renderCurrentView() {
         switch (this.currentView) {
             case 'main':
-                return html`
-                    <main-view
-                        .selectedProfile=${this.selectedProfile}
-                        .onProfileChange=${p => this.handleProfileChange(p)}
-                        .onStart=${() => this.handleStart()}
-                        .onExternalLink=${url => this.handleExternalLinkClick(url)}
-                        .whisperDownloading=${this._whisperDownloading}
-                        .downloadProgress=${this._localAiDownloadProgress}
-                        .onCancelDownload=${() => this.handleCancelLocalDownload()}
-                        .onOpenAiSettings=${() => this.navigate('ai-customize')}
-                    ></main-view>
-                `;
+                return html` <main-view .onStart=${() => this.handleStart()} .onOpenAiSettings=${() => this.navigate('ai-customize')}></main-view> `;
 
             case 'ai-customize':
                 return html`
@@ -804,7 +707,10 @@ export class CheatingDaddyApp extends LitElement {
                     ${
                         this._updateAvailable
                             ? html`
-                                  <button class="update-btn" @click=${() => this.handleExternalLinkClick('https://cheatingdaddy.com/download')}>
+                                  <button
+                                      class="update-btn"
+                                      @click=${() => this.handleExternalLinkClick('https://github.com/hasse-h/discussant/releases')}
+                                  >
                                       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
                                           <path
                                               fill="none"
@@ -835,7 +741,6 @@ export class CheatingDaddyApp extends LitElement {
             meeting: 'Meeting',
             presentation: 'Presentation',
             negotiation: 'Negotiation',
-            exam: 'Exam',
         };
 
         return html`

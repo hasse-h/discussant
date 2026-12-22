@@ -45,12 +45,6 @@ const AUTH_MODES = [
     { value: 'access_token', label: 'Manual OAuth2 access token' },
 ];
 
-const PROVIDERS = [
-    { value: 'vertex', label: 'Vertex AI (Recommended)' },
-    { value: 'byok', label: 'Own API keys (Gemini / Groq)' },
-    { value: 'local', label: 'Local AI' },
-];
-
 const isPreset = (list, value) => list.some(o => o.value === value);
 
 export class AICustomizeView extends LitElement {
@@ -134,7 +128,6 @@ export class AICustomizeView extends LitElement {
         selectedProfile: { type: String },
         onProfileChange: { type: Function },
         _context: { state: true },
-        _provider: { state: true },
         _vertex: { state: true },
         _accessToken: { state: true },
         _custom: { state: true },
@@ -147,7 +140,6 @@ export class AICustomizeView extends LitElement {
         this.selectedProfile = 'discussant';
         this.onProfileChange = () => {};
         this._context = '';
-        this._provider = 'vertex';
         this._vertex = {
             project: '',
             mode: 'cascade',
@@ -168,7 +160,7 @@ export class AICustomizeView extends LitElement {
     }
 
     _ipc() {
-        return window.require ? window.require('electron').ipcRenderer : null;
+        return window.electronAPI || null;
     }
 
     async _loadFromStorage() {
@@ -178,7 +170,6 @@ export class AICustomizeView extends LitElement {
                 cheatingDaddy.storage.getCredentials().catch(() => ({})),
             ]);
             this._context = prefs.customPrompt || '';
-            this._provider = prefs.providerMode && prefs.providerMode !== 'cloud' ? prefs.providerMode : 'vertex';
             const v = this._vertex;
             for (const field of Object.keys(v)) {
                 const key = 'vertex' + field[0].toUpperCase() + field.slice(1);
@@ -205,11 +196,6 @@ export class AICustomizeView extends LitElement {
     async _saveContext(val) {
         this._context = val;
         await cheatingDaddy.storage.updatePreference('customPrompt', val);
-    }
-
-    async _saveProvider(val) {
-        this._provider = val;
-        await cheatingDaddy.storage.updatePreference('providerMode', val);
     }
 
     // field: project | mode | location | ... -> pref key vertexProject, vertexMode, vertexLocation, ...
@@ -299,7 +285,7 @@ export class AICustomizeView extends LitElement {
         const status = this._authStatus;
         return html`
             <section class="surface">
-                <div class="surface-title">Vertex AI (Recommended)</div>
+                <div class="surface-title">Vertex AI</div>
                 <div class="surface-subtitle">Gemini on Google Cloud. Credentials stay on this Mac and are never shown here.</div>
                 <div class="form-grid">
                     <div class="form-group">
@@ -435,7 +421,6 @@ export class AICustomizeView extends LitElement {
             { value: 'meeting', label: 'Business Meeting' },
             { value: 'presentation', label: 'Presentation' },
             { value: 'negotiation', label: 'Negotiation' },
-            { value: 'exam', label: 'Exam Assistant' },
         ];
 
         return html`
@@ -445,16 +430,7 @@ export class AICustomizeView extends LitElement {
                         <div class="page-title">AI Settings</div>
                     </div>
 
-                    <section class="surface">
-                        <div class="form-group">
-                            <label class="form-label">Provider</label>
-                            <select class="control" .value=${this._provider} @change=${e => this._saveProvider(e.target.value)}>
-                                ${PROVIDERS.map(o => html`<option value=${o.value} ?selected=${o.value === this._provider}>${o.label}</option>`)}
-                            </select>
-                        </div>
-                    </section>
-
-                    ${this._provider === 'vertex' ? this._renderVertex() : ''}
+                    ${this._renderVertex()}
 
                     <section class="surface context">
                         <div class="form-grid">

@@ -1,5 +1,6 @@
 // renderer.js
-const { ipcRenderer } = require('electron');
+// Classic script; the preload exposes the only IPC surface (contextIsolation + sandbox).
+const ipc = window.electronAPI;
 
 let mediaStream = null;
 let screenshotInterval = null;
@@ -16,95 +17,81 @@ let offscreenCanvas = null;
 let offscreenContext = null;
 let currentImageQuality = 'medium'; // Store current image quality for manual screenshots
 
-const isLinux = process.platform === 'linux';
-const isMacOS = process.platform === 'darwin';
+const isLinux = ipc.platform === 'linux';
+const isMacOS = ipc.platform === 'darwin';
 
 // ============ STORAGE API ============
 // Wrapper for IPC-based storage access
 const storage = {
     // Config
     async getConfig() {
-        const result = await ipcRenderer.invoke('storage:get-config');
+        const result = await ipc.invoke('storage:get-config');
         return result.success ? result.data : {};
     },
     async setConfig(config) {
-        return ipcRenderer.invoke('storage:set-config', config);
+        return ipc.invoke('storage:set-config', config);
     },
     async updateConfig(key, value) {
-        return ipcRenderer.invoke('storage:update-config', key, value);
+        return ipc.invoke('storage:update-config', key, value);
     },
 
     // Credentials
     async getCredentials() {
-        const result = await ipcRenderer.invoke('storage:get-credentials');
+        const result = await ipc.invoke('storage:get-credentials');
         return result.success ? result.data : {};
     },
     async setCredentials(credentials) {
-        return ipcRenderer.invoke('storage:set-credentials', credentials);
-    },
-    async getApiKey() {
-        const result = await ipcRenderer.invoke('storage:get-api-key');
-        return result.success ? result.data : '';
-    },
-    async setApiKey(apiKey) {
-        return ipcRenderer.invoke('storage:set-api-key', apiKey);
-    },
-    async getGroqApiKey() {
-        const result = await ipcRenderer.invoke('storage:get-groq-api-key');
-        return result.success ? result.data : '';
-    },
-    async setGroqApiKey(groqApiKey) {
-        return ipcRenderer.invoke('storage:set-groq-api-key', groqApiKey);
+        return ipc.invoke('storage:set-credentials', credentials);
     },
 
     // Preferences
     async getPreferences() {
-        const result = await ipcRenderer.invoke('storage:get-preferences');
+        const result = await ipc.invoke('storage:get-preferences');
         return result.success ? result.data : {};
     },
     async setPreferences(preferences) {
-        return ipcRenderer.invoke('storage:set-preferences', preferences);
+        return ipc.invoke('storage:set-preferences', preferences);
     },
     async updatePreference(key, value) {
-        return ipcRenderer.invoke('storage:update-preference', key, value);
+        return ipc.invoke('storage:update-preference', key, value);
     },
 
     // Keybinds
     async getKeybinds() {
-        const result = await ipcRenderer.invoke('storage:get-keybinds');
+        const result = await ipc.invoke('storage:get-keybinds');
         return result.success ? result.data : null;
     },
     async setKeybinds(keybinds) {
-        return ipcRenderer.invoke('storage:set-keybinds', keybinds);
+        return ipc.invoke('storage:set-keybinds', keybinds);
     },
 
     // Sessions (History)
     async getAllSessions() {
-        const result = await ipcRenderer.invoke('storage:get-all-sessions');
+        const result = await ipc.invoke('storage:get-all-sessions');
         return result.success ? result.data : [];
     },
     async getSession(sessionId) {
-        const result = await ipcRenderer.invoke('storage:get-session', sessionId);
+        const result = await ipc.invoke('storage:get-session', sessionId);
         return result.success ? result.data : null;
     },
     async saveSession(sessionId, data) {
-        return ipcRenderer.invoke('storage:save-session', sessionId, data);
+        return ipc.invoke('storage:save-session', sessionId, data);
     },
     async deleteSession(sessionId) {
-        return ipcRenderer.invoke('storage:delete-session', sessionId);
+        return ipc.invoke('storage:delete-session', sessionId);
     },
     async deleteAllSessions() {
-        return ipcRenderer.invoke('storage:delete-all-sessions');
+        return ipc.invoke('storage:delete-all-sessions');
     },
 
     // Clear all
     async clearAll() {
-        return ipcRenderer.invoke('storage:clear-all');
+        return ipc.invoke('storage:clear-all');
     },
 
     // Limits
     async getTodayLimits() {
-        const result = await ipcRenderer.invoke('storage:get-today-limits');
+        const result = await ipc.invoke('storage:get-today-limits');
         return result.success ? result.data : { flash: { count: 0 }, flashLite: { count: 0 } };
     },
 };
@@ -140,66 +127,14 @@ function arrayBufferToBase64(buffer) {
     return btoa(binary);
 }
 
-async function initializeGemini(profile = 'interview', language = 'en-US') {
-    const apiKey = await storage.getApiKey();
-    if (apiKey) {
-        const prefs = await storage.getPreferences();
-        const success = await ipcRenderer.invoke('initialize-gemini', apiKey, prefs.customPrompt || '', profile, language);
-        if (success) {
-            cheatingDaddy.setStatus('Live');
-        } else {
-            cheatingDaddy.setStatus('error');
-        }
-    }
-}
-
-async function initializeLocal(profile = 'interview') {
-    const prefs = await storage.getPreferences();
-    const localLlmModel = prefs.localLlmModel || 'unsloth/Qwen3.5-4B-GGUF:Q4_K_M';
-    const whisperModel = prefs.whisperModel || 'tiny.en';
-    const customPrompt = prefs.customPrompt || '';
-
-    const success = await ipcRenderer.invoke('initialize-local', localLlmModel, whisperModel, profile, customPrompt);
-    if (success) {
-        cheatingDaddy.setStatus('Local AI Live');
-        return true;
-    } else {
-        cheatingDaddy.setStatus('error');
-        return false;
-    }
-}
-
-async function cancelLocalInitialization() {
-    return ipcRenderer.invoke('cancel-local-initialization');
-}
-
-async function initializeCloud(profile = 'interview') {
-    const creds = await storage.getCredentials();
-    const token = creds.cloudToken;
-    if (!token || !token.trim()) {
-        cheatingDaddy.setStatus('error');
-        return false;
-    }
-
-    const prefs = await storage.getPreferences();
-    const success = await ipcRenderer.invoke('initialize-cloud', token, profile, prefs.customPrompt || '');
-    if (success) {
-        cheatingDaddy.setStatus('Live');
-        return true;
-    } else {
-        cheatingDaddy.setStatus('error');
-        return false;
-    }
-}
-
 async function initializeVertex(profile = 'discussant', language = 'en-US') {
-    const success = await ipcRenderer.invoke('initialize-vertex', profile, language);
+    const success = await ipc.invoke('initialize-vertex', profile, language);
     cheatingDaddy.setStatus(success ? 'Live' : 'error');
     return success;
 }
 
 // Listen for status updates
-ipcRenderer.on('update-status', (event, status) => {
+ipc.on('update-status', (event, status) => {
     console.log('Status update:', status);
     cheatingDaddy.setStatus(status);
 });
@@ -218,7 +153,7 @@ async function startCapture(screenshotIntervalSeconds = 5, imageQuality = 'mediu
             console.log('Starting macOS capture with SystemAudioDump...');
 
             // Start macOS audio capture
-            const audioResult = await ipcRenderer.invoke('start-macos-audio');
+            const audioResult = await ipc.invoke('start-macos-audio');
             if (!audioResult.success) {
                 throw new Error('Failed to start macOS audio capture: ' + audioResult.error);
             }
@@ -393,7 +328,7 @@ function setupLinuxMicProcessing(micStream) {
             const pcmData16 = convertFloat32ToInt16(chunk);
             const base64Data = arrayBufferToBase64(pcmData16.buffer);
 
-            await ipcRenderer.invoke('send-mic-audio-content', {
+            await ipc.invoke('send-mic-audio-content', {
                 data: base64Data,
                 mimeType: 'audio/pcm;rate=24000',
             });
@@ -426,7 +361,7 @@ function setupLinuxSystemAudioProcessing() {
             const pcmData16 = convertFloat32ToInt16(chunk);
             const base64Data = arrayBufferToBase64(pcmData16.buffer);
 
-            await ipcRenderer.invoke('send-audio-content', {
+            await ipc.invoke('send-audio-content', {
                 data: base64Data,
                 mimeType: 'audio/pcm;rate=24000',
             });
@@ -456,7 +391,7 @@ function setupWindowsLoopbackProcessing() {
             const pcmData16 = convertFloat32ToInt16(chunk);
             const base64Data = arrayBufferToBase64(pcmData16.buffer);
 
-            await ipcRenderer.invoke('send-audio-content', {
+            await ipc.invoke('send-audio-content', {
                 data: base64Data,
                 mimeType: 'audio/pcm;rate=24000',
             });
@@ -542,7 +477,7 @@ async function captureScreenshot(imageQuality = 'medium', isManual = false) {
                     return;
                 }
 
-                const result = await ipcRenderer.invoke('send-image-content', {
+                const result = await ipc.invoke('send-image-content', {
                     data: base64data,
                 });
 
@@ -647,7 +582,7 @@ async function captureManualScreenshot(imageQuality = null) {
                 console.log(`Sending image: ${destW}x${destH}, ~${Math.round(base64data.length / 1024)}KB`);
 
                 // Send image with prompt to HTTP API (response streams via IPC events)
-                const result = await ipcRenderer.invoke('send-image-content', {
+                const result = await ipc.invoke('send-image-content', {
                     data: base64data,
                     prompt: MANUAL_SCREENSHOT_PROMPT,
                 });
@@ -699,7 +634,7 @@ function stopCapture() {
 
     // Stop macOS audio capture if running
     if (isMacOS) {
-        ipcRenderer.invoke('stop-macos-audio').catch(err => {
+        ipc.invoke('stop-macos-audio').catch(err => {
             console.error('Error stopping macOS audio:', err);
         });
     }
@@ -722,7 +657,7 @@ async function sendTextMessage(text) {
     }
 
     try {
-        const result = await ipcRenderer.invoke('send-text-message', text);
+        const result = await ipc.invoke('send-text-message', text);
         if (result.success) {
             console.log('Text message sent successfully');
         } else {
@@ -736,7 +671,7 @@ async function sendTextMessage(text) {
 }
 
 // Listen for conversation data from main process and save to storage
-ipcRenderer.on('save-conversation-turn', async (event, data) => {
+ipc.on('save-conversation-turn', async (event, data) => {
     try {
         await storage.saveSession(data.sessionId, { conversationHistory: data.fullHistory });
         console.log('Conversation session saved:', data.sessionId);
@@ -746,7 +681,7 @@ ipcRenderer.on('save-conversation-turn', async (event, data) => {
 });
 
 // Listen for session context (profile info) when session starts
-ipcRenderer.on('save-session-context', async (event, data) => {
+ipc.on('save-session-context', async (event, data) => {
     try {
         await storage.saveSession(data.sessionId, {
             profile: data.profile,
@@ -759,7 +694,7 @@ ipcRenderer.on('save-session-context', async (event, data) => {
 });
 
 // Listen for screen analysis responses (from ctrl+enter)
-ipcRenderer.on('save-screen-analysis', async (event, data) => {
+ipc.on('save-screen-analysis', async (event, data) => {
     try {
         await storage.saveSession(data.sessionId, {
             screenAnalysisHistory: data.fullHistory,
@@ -772,11 +707,8 @@ ipcRenderer.on('save-screen-analysis', async (event, data) => {
     }
 });
 
-// Listen for emergency erase command from main process
-ipcRenderer.on('clear-sensitive-data', async () => {
-    console.log('Clearing all data...');
-    await storage.clearAll();
-});
+// Window-focused shortcuts are matched in the main process (before-input-event) and forwarded here.
+ipc.on('handle-shortcut', (event, shortcutKey) => handleShortcut(shortcutKey));
 
 // Handle shortcuts based on current view
 function handleShortcut(shortcutKey) {
@@ -1075,7 +1007,7 @@ const theme = {
 // Consolidated cheatingDaddy object - all functions in one place
 const cheatingDaddy = {
     // App version
-    getVersion: async () => ipcRenderer.invoke('get-app-version'),
+    getVersion: async () => ipc.invoke('get-app-version'),
 
     // Element access
     element: () => cheatingDaddyApp,
@@ -1091,11 +1023,7 @@ const cheatingDaddy = {
     updateCurrentResponse: response => cheatingDaddyApp.updateCurrentResponse(response),
 
     // Core functionality
-    initializeGemini,
-    initializeCloud,
     initializeVertex,
-    initializeLocal,
-    cancelLocalInitialization,
     startCapture,
     stopCapture,
     sendTextMessage,

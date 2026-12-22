@@ -3,7 +3,7 @@ if (require('electron-squirrel-startup')) {
 }
 
 const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron');
-const { createWindow, updateGlobalShortcuts } = require('./utils/window');
+const { createWindow, updateKeybinds } = require('./utils/window');
 const { setupGeminiIpcHandlers, stopMacOSAudioCapture, sendToRenderer } = require('./utils/gemini');
 const storage = require('./storage');
 const { registerPrepIpcHandlers } = require('./utils/prepMaterials');
@@ -44,7 +44,6 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
     stopMacOSAudioCapture();
-    require('./utils/localai').closeLocalSession();
 });
 
 app.on('activate', () => {
@@ -87,7 +86,9 @@ function setupStorageIpcHandlers() {
     // ============ CREDENTIALS ============
     ipcMain.handle('storage:get-credentials', async () => {
         try {
-            return { success: true, data: storage.getCredentials() };
+            // Only the Vertex access token is editable in the UI; other secrets never leave the main process.
+            const { vertexAccessToken = '' } = storage.getCredentials();
+            return { success: true, data: { vertexAccessToken } };
         } catch (error) {
             console.error('Error getting credentials:', error);
             return { success: false, error: error.message };
@@ -96,48 +97,10 @@ function setupStorageIpcHandlers() {
 
     ipcMain.handle('storage:set-credentials', async (event, credentials) => {
         try {
-            storage.setCredentials(credentials);
+            storage.setCredentials(credentials); // merges, so secrets the renderer never saw are kept
             return { success: true };
         } catch (error) {
             console.error('Error setting credentials:', error);
-            return { success: false, error: error.message };
-        }
-    });
-
-    ipcMain.handle('storage:get-api-key', async () => {
-        try {
-            return { success: true, data: storage.getApiKey() };
-        } catch (error) {
-            console.error('Error getting API key:', error);
-            return { success: false, error: error.message };
-        }
-    });
-
-    ipcMain.handle('storage:set-api-key', async (event, apiKey) => {
-        try {
-            storage.setApiKey(apiKey);
-            return { success: true };
-        } catch (error) {
-            console.error('Error setting API key:', error);
-            return { success: false, error: error.message };
-        }
-    });
-
-    ipcMain.handle('storage:get-groq-api-key', async () => {
-        try {
-            return { success: true, data: storage.getGroqApiKey() };
-        } catch (error) {
-            console.error('Error getting Groq API key:', error);
-            return { success: false, error: error.message };
-        }
-    });
-
-    ipcMain.handle('storage:set-groq-api-key', async (event, groqApiKey) => {
-        try {
-            storage.setGroqApiKey(groqApiKey);
-            return { success: true };
-        } catch (error) {
-            console.error('Error setting Groq API key:', error);
             return { success: false, error: error.message };
         }
     });
@@ -281,7 +244,9 @@ function setupGeneralIpcHandlers() {
 
     ipcMain.handle('open-external', async (event, url) => {
         try {
-            await shell.openExternal(url);
+            const { protocol } = new URL(String(url));
+            if (protocol !== 'https:' && protocol !== 'http:') throw new Error(`Blocked URL protocol: ${protocol}`);
+            await shell.openExternal(String(url));
             return { success: true };
         } catch (error) {
             console.error('Error opening external URL:', error);
@@ -289,13 +254,8 @@ function setupGeneralIpcHandlers() {
         }
     });
 
-    ipcMain.on('update-keybinds', (event, newKeybinds) => {
-        if (mainWindow) {
-            // Also save to storage
-            storage.setKeybinds(newKeybinds);
-            updateGlobalShortcuts(newKeybinds, mainWindow, sendToRenderer, geminiSessionRef);
-        }
-    });
+    // The renderer persists keybinds itself; this only refreshes the in-window shortcut map.
+    ipcMain.on('update-keybinds', (event, newKeybinds) => updateKeybinds(newKeybinds));
 
     // Debug logging from renderer
     ipcMain.on('log-message', (event, msg) => {
