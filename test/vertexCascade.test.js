@@ -24,13 +24,13 @@ test('thinking levels match the installed SDK enum and per-model defaults', () =
     assert.equal(resolveThinkingLevel('gemini-helium', 'bogus'), 'MINIMAL');
 });
 
-test('cascade defaults: helium on global, transcribe-live-1 on us-central1', () => {
+test('cascade defaults: helium on global, transcribe-live-1 on us', () => {
     const c = resolveVertexConfig({ vertexProject: 'p' });
     assert.equal(c.mode, 'cascade');
     assert.equal(c.cascadeModel, 'gemini-helium');
     assert.equal(c.location, 'global');
     assert.equal(c.sttModel, 'gemini-transcribe-live-1');
-    assert.equal(c.sttLocation, 'us-central1');
+    assert.equal(c.sttLocation, 'us');
     assert.equal(c.thinkingLevel, 'MINIMAL');
     assert.equal(c.model, 'gemini-3.8-live');
     assert.equal(resolveVertexConfig({ vertexMode: 'live' }).mode, 'live');
@@ -44,7 +44,7 @@ test('storage defaults select the cascade', () => {
         "providerMode: 'vertex'",
         "vertexMode: 'cascade'",
         "vertexLocation: 'global'",
-        "vertexSttLocation: 'us-central1'",
+        "vertexSttLocation: 'us'",
         "vertexCascadeModel: 'gemini-helium'",
         "vertexThinkingLevel: 'MINIMAL'",
         "vertexSttModel: 'gemini-transcribe-live-1'",

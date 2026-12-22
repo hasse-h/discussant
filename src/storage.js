@@ -36,7 +36,7 @@ const DEFAULT_PREFERENCES = {
     vertexProject: '', // empty = auto-detect from gcloud config
     vertexMode: 'cascade', // 'cascade' (STT -> frontier LLM) | 'live' (native live audio)
     vertexLocation: 'global', // answer LLM region; gemini-helium is served from 'global' or 'us'
-    vertexSttLocation: 'us-central1', // region for every Live API session (STT and native live)
+    vertexSttLocation: 'us', // Live API region; us-central1 rejects transcribe-live models (1008 not found)
     vertexSttModel: 'gemini-transcribe-live-1',
     vertexCascadeModel: 'gemini-helium',
     vertexThinkingLevel: 'MINIMAL',

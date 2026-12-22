@@ -16,8 +16,8 @@ const VERTEX_LOCATIONS = [
 
 // Region for Live API sessions: streaming STT in cascade mode, the whole model in native live mode.
 const VERTEX_STT_LOCATIONS = [
-    { value: 'us-central1', label: 'US Central (us-central1) — Default' },
-    { value: 'us', label: 'US multi-region (us)' },
+    { value: 'us', label: 'US multi-region (us) — Default' },
+    { value: 'us-central1', label: 'US Central (us-central1)' },
     { value: 'eu', label: 'Europe multi-region (eu)' },
 ];
 
@@ -152,7 +152,7 @@ export class AICustomizeView extends LitElement {
             project: '',
             mode: 'cascade',
             location: 'global',
-            sttLocation: 'us-central1',
+            sttLocation: 'us',
             model: 'gemini-3.8-live',
             sttModel: 'gemini-transcribe-live-1',
             cascadeModel: 'gemini-helium',

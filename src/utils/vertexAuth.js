@@ -87,7 +87,7 @@ function resolveVertexConfig(config = {}) {
         project: (config.vertexProject || config.project || defaults.project || '').trim(),
         mode: (config.vertexMode || config.mode) === 'live' ? 'live' : 'cascade',
         location: (config.vertexLocation || config.location || 'global').trim(), // answer LLM (gemini-helium: global or us)
-        sttLocation: (config.vertexSttLocation || config.sttLocation || 'us-central1').trim(), // all Live API sessions
+        sttLocation: (config.vertexSttLocation || config.sttLocation || 'us').trim(), // all Live API sessions
         model: (config.vertexModel || config.model || 'gemini-3.8-live').trim(), // native live mode
         sttModel: (config.vertexSttModel || config.sttModel || 'gemini-transcribe-live-1').trim(),
         cascadeModel: (config.vertexCascadeModel || config.cascadeModel || 'gemini-helium').trim(),
