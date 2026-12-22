@@ -211,6 +211,19 @@ test('model output is sanitized before rendering (XSS)', async () => {
     assert.deepEqual(errors, []);
 });
 
+test('a failed Vertex preflight shows an actionable error on the main view and starts no capture', async () => {
+    // Temp HOME has no gcloud project or ADC, so the preflight fails before any socket or SystemAudioDump starts.
+    await page.locator('.nav-item', { hasText: 'Home' }).click();
+    await page.getByRole('button', { name: 'Start Listening' }).click();
+    const alert = page.locator('main-view .start-error');
+    await alert.waitFor({ timeout: 30000 });
+    const text = await alert.textContent();
+    assert.match(text, /project|credentials|Vertex AI/i);
+    assert.doesNotMatch(text, /API key/i);
+    assert.equal(await page.evaluate(() => document.querySelector('cheating-daddy-app').currentView), 'main');
+    assert.deepEqual(errors, []);
+});
+
 test('navigates back to main workspace and closes cleanly', async () => {
     await page.locator('.nav-item', { hasText: 'Home' }).click();
     await page.getByRole('button', { name: 'Start Listening' }).waitFor();

@@ -1,20 +1,15 @@
 const { GoogleGenAI, Modality } = require('@google/genai');
 const { BrowserWindow, ipcMain } = require('electron');
-const { spawn } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+const { spawn, execFileSync } = require('child_process');
 const { saveDebugAudio } = require('../audioUtils');
 const { getSystemPrompt } = require('./prompts');
-const {
-    getAvailableModel,
-    incrementLimitCount,
-    getApiKey,
-    getGroqApiKey,
-    incrementCharUsage,
-    getConfig,
-    getPreferences,
-    getCredentials,
-} = require('../storage');
-const { detectGcloudDefaults, checkVertexAuthStatus, createVertexGenAIClient, resolveVertexConfig } = require('./vertexAuth');
-const { createCascade, isUtteranceEnd } = require('./vertexCascade');
+const { getApiKey, getGroqApiKey, incrementCharUsage, getConfig, getPreferences, getCredentials, getConfigDir } = require('../storage');
+const { detectGcloudDefaults, checkVertexAuthStatus, classifyVertexError, createVertexGenAIClient, resolveVertexConfig } = require('./vertexAuth');
+const { createCascade, isUtteranceEnd, resolveThinkingLevel, chunkText: cascadeChunkText } = require('./vertexCascade');
+const { TARGET_RATE, convertStereoToMono, resamplePcm16, parsePcmRate, rmsLevel, AudioSender } = require('./audioPipeline');
+const { singleFlight, connectWithTimeout, reconnectDelay, LiveWatchdog } = require('./liveSession');
 const { discussionMemory } = require('./discussionMemory');
 const { startTransportLog, logTransportEvent, closeTransportLog } = require('./transportLogger');
 
@@ -117,7 +112,6 @@ function saveConversationTurn(transcription, aiResponse) {
     };
 
     conversationHistory.push(conversationTurn);
-    console.log('Saved conversation turn:', conversationTurn);
 
     // Send to renderer to save in IndexedDB
     sendToRenderer('save-conversation-turn', {
@@ -140,7 +134,6 @@ function saveScreenAnalysis(prompt, response, model) {
     };
 
     screenAnalysisHistory.push(analysisEntry);
-    console.log('Saved screen analysis:', analysisEntry);
 
     // Send to renderer to save
     sendToRenderer('save-screen-analysis', {
@@ -192,7 +185,6 @@ async function getStoredSetting(key, defaultValue) {
                             return '${defaultValue}';
                         }
                         const stored = localStorage.getItem('${key}');
-                        console.log('Retrieved setting ${key}:', stored);
                         return stored || '${defaultValue}';
                     } catch (e) {
                         console.error('Error accessing localStorage for ${key}:', e);
@@ -425,130 +417,6 @@ async function sendToGroq(transcription) {
     }
 }
 
-async function sendImageToGroq(base64Data, prompt) {
-    const groqApiKey = getGroqApiKey();
-    const config = getConfig();
-    const model = config.groqImageModel;
-
-    logTransportEvent('groq.image.request', {
-        model,
-        prompt,
-        imageBytes: Buffer.byteLength(base64Data, 'base64'),
-    });
-
-    try {
-        const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-            method: 'POST',
-            headers: {
-                Authorization: `Bearer ${groqApiKey}`,
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                model,
-                messages: [
-                    { role: 'system', content: currentSystemPrompt || 'You are a helpful assistant.' },
-                    {
-                        role: 'user',
-                        content: [
-                            { type: 'text', text: prompt },
-                            {
-                                type: 'image_url',
-                                image_url: {
-                                    url: `data:image/jpeg;base64,${base64Data}`,
-                                },
-                            },
-                        ],
-                    },
-                ],
-                stream: true,
-                temperature: 0.7,
-                max_completion_tokens: GROQ_MAX_COMPLETION_TOKENS,
-                ...getGroqReasoningOptions(model, config.disableGroqThinking),
-            }),
-        });
-
-        if (!response.ok) {
-            const errorText = await response.text();
-            console.error('Groq image API error:', response.status, errorText);
-            logTransportEvent('groq.image.http_error', {
-                status: response.status,
-                body: errorText,
-            });
-            return { success: false, error: `Groq error: ${response.status}` };
-        }
-
-        logTransportEvent('groq.image.http_response', {
-            status: response.status,
-        });
-
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let fullText = '';
-        let isFirst = true;
-        let finishReason = null;
-
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-
-            const chunk = decoder.decode(value, { stream: true });
-            logTransportEvent('groq.image.stream_chunk', { chunk });
-            const lines = chunk.split('\n').filter(line => line.trim() !== '');
-
-            for (const line of lines) {
-                if (!line.startsWith('data: ')) continue;
-
-                const data = line.slice(6);
-                if (data === '[DONE]') continue;
-
-                try {
-                    const json = JSON.parse(data);
-                    logTransportEvent('groq.image.stream_event', json);
-                    finishReason = json.choices?.[0]?.finish_reason || finishReason;
-                    const token = json.choices?.[0]?.delta?.content || '';
-                    if (!token) continue;
-
-                    fullText += token;
-                    const displayText = stripThinkingTags(fullText);
-                    if (displayText) {
-                        sendToRenderer(isFirst ? 'new-response' : 'update-response', displayText);
-                        isFirst = false;
-                    }
-                } catch (parseError) {
-                    logTransportEvent('groq.image.stream_parse_error', {
-                        data,
-                        error: parseError.message,
-                    });
-                }
-            }
-        }
-
-        const cleanedResponse = stripThinkingTags(fullText);
-        if (!cleanedResponse) {
-            logTransportEvent('groq.image.empty_response', {
-                model,
-                fullText,
-                finishReason,
-            });
-            return { success: false, error: GROQ_EMPTY_RESPONSE_MESSAGE };
-        }
-
-        saveScreenAnalysis(prompt, cleanedResponse, model);
-        logTransportEvent('groq.image.completed', {
-            model,
-            response: cleanedResponse,
-        });
-        return { success: true, text: cleanedResponse, model };
-    } catch (error) {
-        console.error('Error calling Groq image API:', error);
-        logTransportEvent('groq.image.error', {
-            error: error.message,
-            stack: error.stack,
-        });
-        return { success: false, error: error.message };
-    }
-}
-
 async function sendToGemma(transcription) {
     const apiKey = getApiKey();
     if (!apiKey) {
@@ -674,7 +542,6 @@ async function initializeGeminiSession(apiKey, customPrompt = '', profile = 'int
                     sendToRenderer('update-status', 'Live session connected');
                 },
                 onmessage: function (message) {
-                    console.log('----------------', message);
                     logTransportEvent('gemini.live.message', message);
 
                     // Handle input transcription (what was spoken)
@@ -777,16 +644,30 @@ async function initializeGeminiSession(apiKey, customPrompt = '', profile = 'int
         return null;
     }
 }
-
 // ============ VERTEX AI LIVE (Discussant default) ============
 
 const VERTEX_MAX_RECONNECT_ATTEMPTS = 5;
-let vertexParams = null; // { mode, profile, customPrompt, language, prepContext, modality }
+const FATAL_AUTH_KINDS = new Set(['auth_expired', 'no_credentials', 'unauthenticated', 'permission_denied']);
+let vertexParams = null; // { mode, profile, customPrompt, language, prepContext, modality, audioMode }
 let cascade = null; // cascade mode: STT session feeds this answerer
 let sttPartial = ''; // cascade mode: current not-yet-finished utterance
 let vertexResumeHandle = null;
 let vertexReconnecting = false;
 let vertexTurn = { heard: '', answer: '', typed: '' };
+let micChannel = null; // audioMode 'both': separate STT session for the user's own voice
+
+// A Live session is usable only while it is current and its socket has not closed.
+const usable = ref => (ref?.current && !ref.current.__closed ? ref.current : null);
+
+const watchdog = new LiveWatchdog({
+    onStall: silentMs => {
+        console.warn('Vertex Live: speech is streaming but the server has been silent; reconnecting');
+        logTransportEvent('vertex.live.watchdog', { silentMs });
+        reconnectVertex('watchdog');
+    },
+});
+// Primary channel: other party's audio (system audio, or the mic in mic_only mode).
+const primarySender = new AudioSender(() => usable(global.geminiSessionRef));
 
 function loadPrepContext() {
     try {
@@ -799,6 +680,10 @@ function loadPrepContext() {
 
 function getVertexSettings() {
     return resolveVertexConfig({ ...getPreferences(), vertexAccessToken: getCredentials().vertexAccessToken || '' });
+}
+
+function classify(e, settings) {
+    return classifyVertexError(e, settings || getVertexSettings());
 }
 
 function emitMemoryUpdate() {
@@ -835,6 +720,7 @@ function commitVertexTurn() {
 
 function handleVertexMessage(message) {
     logTransportEvent('vertex.live.message', message);
+    watchdog.serverMessage();
     const sc = message.serverContent;
 
     if (message.sessionResumptionUpdate) {
@@ -879,35 +765,63 @@ function handleVertexMessage(message) {
     }
 }
 
+/**
+ * Opens a Live socket that resolves only after setupComplete (SDK behaviour, plus a timeout).
+ * onUnexpectedClose fires only for the session currently in `ref`, so swapped-out and user-closed sessions are ignored.
+ * A close that lands before the caller swaps the session in is recorded on session.__closed and checked after the swap.
+ */
+function openLive(client, { model, config, label, ref, onmessage, onUnexpectedClose }) {
+    let self = null;
+    let closed = false;
+    const connecting = client.live
+        .connect({
+            model,
+            config,
+            callbacks: {
+                onopen: () => logTransportEvent(`${label}.opened`, { model }),
+                onmessage,
+                onerror: e => {
+                    console.error(`${label} error:`, e?.message);
+                    logTransportEvent(`${label}.error`, { error: e?.message });
+                },
+                onclose: e => {
+                    closed = true;
+                    logTransportEvent(`${label}.closed`, { reason: e?.reason, code: e?.code });
+                    if (!self) return; // setup failure: connect() rejects instead
+                    self.__closed = true;
+                    if (ref.current === self) onUnexpectedClose(e);
+                },
+            },
+        })
+        .then(session => {
+            self = session;
+            session.__closed = closed;
+            return session;
+        });
+    return connectWithTimeout(connecting);
+}
+
+const sttConfig = (handle = null) => ({
+    responseModalities: [Modality.TEXT],
+    inputAudioTranscription: {}, // no languageCodes = automatic language detection
+    sessionResumption: handle ? { handle } : {},
+});
+
 // Cascade stage 1: transcription-only Live session; answers come from the cascade LLM instead.
 function connectSttSession({ useResumeHandle = false } = {}) {
     const settings = getVertexSettings();
     const client = createVertexGenAIClient({ ...settings, location: settings.sttLocation });
-    let self = null;
-    return client.live
-        .connect({
-            model: settings.sttModel,
-            config: {
-                responseModalities: [Modality.TEXT],
-                inputAudioTranscription: {}, // no languageCodes = automatic language detection
-                sessionResumption: useResumeHandle && vertexResumeHandle ? { handle: vertexResumeHandle } : {},
-            },
-            callbacks: {
-                onopen: () => logTransportEvent('vertex.stt.opened', { model: settings.sttModel, location: settings.sttLocation }),
-                onmessage: handleVertexMessage,
-                onerror: e => {
-                    console.error('Vertex STT error:', e.message);
-                    logTransportEvent('vertex.stt.error', { error: e.message });
-                },
-                onclose: e => {
-                    logTransportEvent('vertex.stt.closed', { reason: e.reason, code: e.code });
-                    if (!self || !vertexParams || global.geminiSessionRef?.current !== self) return;
-                    console.log('Vertex STT closed unexpectedly:', e.reason);
-                    reconnectVertex('close');
-                },
-            },
-        })
-        .then(session => (self = session));
+    return openLive(client, {
+        model: settings.sttModel,
+        config: sttConfig(useResumeHandle ? vertexResumeHandle : null),
+        label: 'vertex.stt',
+        ref: global.geminiSessionRef,
+        onmessage: handleVertexMessage,
+        onUnexpectedClose: e => {
+            console.log('Vertex STT closed unexpectedly:', e?.reason);
+            if (vertexParams) reconnectVertex('close');
+        },
+    });
 }
 
 async function connectVertexSession({ isReconnect = false, useResumeHandle = false } = {}) {
@@ -935,28 +849,17 @@ async function connectVertexSession({ isReconnect = false, useResumeHandle = fal
             config.outputAudioTranscription = {};
             config.speechConfig = { languageCode: vertexParams.language };
         }
-        let self = null;
-        return client.live
-            .connect({
-                model: settings.model,
-                config,
-                callbacks: {
-                    onopen: () => logTransportEvent('vertex.live.opened', { model: settings.model, location: settings.sttLocation, modality }),
-                    onmessage: handleVertexMessage,
-                    onerror: e => {
-                        console.error('Vertex Live error:', e.message);
-                        logTransportEvent('vertex.live.error', { error: e.message });
-                    },
-                    onclose: e => {
-                        logTransportEvent('vertex.live.closed', { reason: e.reason, code: e.code });
-                        // Ignore failed setups, user-closed sessions (close-session cleans up) and swapped-out sessions.
-                        if (!self || !vertexParams || global.geminiSessionRef?.current !== self) return;
-                        console.log('Vertex Live closed unexpectedly:', e.reason);
-                        reconnectVertex('close');
-                    },
-                },
-            })
-            .then(session => (self = session));
+        return openLive(client, {
+            model: settings.model,
+            config,
+            label: 'vertex.live',
+            ref: global.geminiSessionRef,
+            onmessage: handleVertexMessage,
+            onUnexpectedClose: e => {
+                console.log('Vertex Live closed unexpectedly:', e?.reason);
+                if (vertexParams) reconnectVertex('close');
+            },
+        });
     };
 
     const preferred = vertexParams.modality || (/native-audio/i.test(settings.model) ? Modality.AUDIO : Modality.TEXT);
@@ -966,7 +869,7 @@ async function connectVertexSession({ isReconnect = false, useResumeHandle = fal
         return session;
     } catch (error) {
         if (preferred !== Modality.TEXT || vertexParams.modality) throw error;
-        // Native-audio models reject TEXT output; fall back to AUDIO + output transcription.
+        // Native-audio models reject TEXT output during setup; fall back to AUDIO + output transcription.
         console.warn('Vertex Live TEXT modality failed, retrying with AUDIO:', error.message);
         const session = await tryConnect(Modality.AUDIO);
         vertexParams.modality = Modality.AUDIO;
@@ -974,20 +877,136 @@ async function connectVertexSession({ isReconnect = false, useResumeHandle = fal
     }
 }
 
-async function initializeVertexSession({ profile = 'discussant', customPrompt = '', language = 'en-US', prepContext } = {}) {
-    sendToRenderer('session-initializing', true);
+// ---- audioMode 'both': the user's own microphone on its own STT session, remembered as 'user', never answered ----
+
+function handleMicMessage(message) {
+    if (!micChannel) return;
+    const tr = message.serverContent?.inputTranscription;
+    if (tr?.text) micChannel.partial += tr.text;
+    if (isUtteranceEnd(message) && micChannel.partial.trim()) {
+        discussionMemory.addUserUtterance(micChannel.partial.trim());
+        micChannel.partial = '';
+        emitMemoryUpdate();
+    }
+}
+
+function connectMicSession(channel) {
+    const settings = getVertexSettings();
+    const client = createVertexGenAIClient({ ...settings, location: settings.sttLocation });
+    return openLive(client, {
+        model: settings.sttModel,
+        config: sttConfig(),
+        label: 'vertex.mic',
+        ref: channel.ref,
+        onmessage: handleMicMessage,
+        onUnexpectedClose: () => reconnectMic(channel),
+    });
+}
+
+async function startMicChannel() {
+    const channel = { ref: { current: null }, partial: '', reconnecting: false };
+    channel.sender = new AudioSender(() => usable(channel.ref));
+    micChannel = channel;
+    channel.ref.current = await connectMicSession(channel);
+    if (micChannel !== channel) channel.ref.current.close(); // stopped while connecting
+}
+
+async function reconnectMic(channel) {
+    if (channel.reconnecting || micChannel !== channel) return;
+    channel.reconnecting = true;
     try {
-        if (cascade) cascade.stop();
-        cascade = null;
-        const settings = getVertexSettings();
-        vertexParams = {
+        for (let attempt = 1; attempt <= VERTEX_MAX_RECONNECT_ATTEMPTS && micChannel === channel; attempt++) {
+            const delay = reconnectDelay(attempt);
+            if (delay) await new Promise(r => setTimeout(r, delay));
+            if (micChannel !== channel) return;
+            try {
+                const session = await connectMicSession(channel);
+                if (micChannel !== channel) return session.close();
+                channel.ref.current = session;
+                if (session.__closed) continue;
+                channel.sender.flush();
+                return;
+            } catch (e) {
+                console.warn(`Vertex mic reconnect attempt ${attempt} failed:`, e.message);
+            }
+        }
+        if (micChannel === channel) sendToRenderer('update-status', 'Microphone transcription lost; the other party is still being heard');
+    } finally {
+        channel.reconnecting = false;
+    }
+}
+
+function stopMicChannel() {
+    const channel = micChannel;
+    micChannel = null;
+    if (!channel) return;
+    if (channel.partial.trim()) discussionMemory.addUserUtterance(channel.partial.trim());
+    channel.sender.clear();
+    const s = channel.ref.current;
+    channel.ref.current = null;
+    try {
+        s?.close();
+    } catch {}
+}
+
+/**
+ * Route one 16 kHz PCM16 chunk by source and audioMode.
+ * 'speaker_only': system audio only. 'mic_only': the mic is the other party (in-room meeting). 'both': mic -> user session.
+ */
+function routeAudio(source, pcm16k) {
+    if (!vertexParams || !pcm16k?.length) return false;
+    const mode = vertexParams.audioMode;
+    let toPrimary;
+    if (source === 'system') {
+        if (mode === 'mic_only') return false;
+        toPrimary = true;
+    } else {
+        if (mode === 'speaker_only') return false;
+        toPrimary = mode === 'mic_only';
+    }
+    if (toPrimary) {
+        if (rmsLevel(pcm16k) > 0.01) watchdog.voicedAudio();
+        primarySender.push(pcm16k);
+    } else if (micChannel) {
+        micChannel.sender.push(pcm16k);
+    }
+    return true;
+}
+
+// Close every Vertex socket this module owns. Safe to call repeatedly.
+function closeVertexSessions() {
+    watchdog.stop();
+    if (cascade) cascade.stop();
+    cascade = null;
+    vertexParams = null; // stops reconnects
+    stopMicChannel();
+    primarySender.clear();
+    const ref = global.geminiSessionRef;
+    const session = ref?.current;
+    if (ref) ref.current = null;
+    try {
+        session?.close();
+    } catch {}
+}
+
+async function initializeVertexSessionImpl({ profile = 'discussant', customPrompt = '', language = 'en-US', prepContext, audioMode } = {}) {
+    sendToRenderer('session-initializing', true);
+    const settings = getVertexSettings();
+    try {
+        closeVertexSessions(); // a restart must never leave the previous billed socket open
+        const auth = await checkVertexAuthStatus(settings);
+        if (!auth.ok) throw Object.assign(new Error(auth.message), { preclassified: true });
+        if (auth.warning) console.warn('Vertex AI:', auth.warning);
+        const params = {
             mode: settings.mode,
             profile,
             customPrompt,
             language,
             prepContext: typeof prepContext === 'string' ? prepContext : loadPrepContext(),
             modality: null,
+            audioMode: ['speaker_only', 'mic_only', 'both'].includes(audioMode) ? audioMode : getPreferences().audioMode || 'speaker_only',
         };
+        vertexParams = params;
         vertexResumeHandle = null;
         vertexTurn = { heard: '', answer: '', typed: '' };
         sttPartial = '';
@@ -1002,36 +1021,58 @@ async function initializeVertexSession({ profile = 'discussant', customPrompt = 
                 memory: discussionMemory,
                 send: sendToRenderer,
                 saveTurn: saveConversationTurn,
+                classifyError: e => classify(e, settings),
             });
         }
         const session = await connectVertexSession();
+        if (vertexParams !== params) {
+            session.close(); // closed or restarted while connecting
+            throw new Error('Session start was cancelled');
+        }
+        global.geminiSessionRef.current = session;
+        if (session.__closed) throw new Error('Vertex AI Live session closed during setup');
+        if (params.audioMode === 'both') {
+            try {
+                await startMicChannel();
+            } catch (e) {
+                console.warn('Vertex mic session failed; continuing with the other party only:', e.message);
+                stopMicChannel();
+            }
+        }
+        watchdog.start();
         emitMemoryUpdate();
         sendToRenderer('update-status', settings.mode === 'cascade' ? 'Listening...' : 'Live session connected');
-        return session;
+        return { success: true };
     } catch (error) {
-        console.error('Failed to initialize Vertex Live session:', error.message);
-        logTransportEvent('vertex.live.init_error', { error: error.message });
-        sendToRenderer('update-status', 'Vertex AI error: ' + error.message);
-        if (cascade) cascade.stop();
-        cascade = null;
-        vertexParams = null;
-        return null;
+        const message = error.preclassified ? error.message : classify(error, settings).message;
+        console.error('Failed to initialize Vertex AI session:', message);
+        logTransportEvent('vertex.live.init_error', { error: message });
+        sendToRenderer('update-status', message);
+        closeVertexSessions();
+        return { success: false, error: message };
     } finally {
         sendToRenderer('session-initializing', false);
     }
 }
 
-// Reconnect after GoAway / unexpected close. Prefers server-side resumption, falls back to a
-// fresh session seeded with DiscussionMemory so the meeting context is never silently lost.
+// Single-flight: Cmd+Enter plus a button click share one start instead of leaking a second Live socket.
+const initializeVertexSession = singleFlight(initializeVertexSessionImpl);
+
+// Reconnect after GoAway / unexpected close / watchdog stall. Prefers server-side resumption, falls back to a
+// fresh session seeded with DiscussionMemory so the meeting context is never silently lost. Audio captured
+// during the gap waits in primarySender's ring and is replayed once the new session is in place.
 async function reconnectVertex(reason) {
     if (vertexReconnecting || !vertexParams) return false;
     vertexReconnecting = true;
+    const params = vertexParams;
     commitVertexTurn(); // keep any partial turn in memory before switching sessions
+    let lastError = null;
     try {
-        for (let attempt = 1; attempt <= VERTEX_MAX_RECONNECT_ATTEMPTS && vertexParams; attempt++) {
+        for (let attempt = 1; attempt <= VERTEX_MAX_RECONNECT_ATTEMPTS && vertexParams === params; attempt++) {
             sendToRenderer('update-status', `Reconnecting... (${attempt}/${VERTEX_MAX_RECONNECT_ATTEMPTS})`);
-            if (reason !== 'goAway' || attempt > 1) await new Promise(r => setTimeout(r, Math.min(RECONNECT_DELAY * attempt, 10000)));
-            if (!vertexParams) break; // user closed while waiting
+            const delay = reconnectDelay(attempt);
+            if (delay) await new Promise(r => setTimeout(r, delay));
+            if (vertexParams !== params) break; // user closed while waiting
             let session = null;
             if (vertexResumeHandle) {
                 try {
@@ -1044,55 +1085,45 @@ async function reconnectVertex(reason) {
             try {
                 session = session || (await connectVertexSession({ isReconnect: true }));
             } catch (e) {
-                console.error(`Vertex reconnect attempt ${attempt} failed:`, e.message);
+                lastError = e;
+                const c = classify(e);
+                console.error(`Vertex reconnect attempt ${attempt} failed:`, c.message);
+                if (FATAL_AUTH_KINDS.has(c.kind)) break; // retrying cannot fix credentials
                 continue;
             }
-            if (!vertexParams) {
+            if (vertexParams !== params) {
                 session.close(); // user closed during connect
                 break;
             }
             const old = global.geminiSessionRef.current;
             global.geminiSessionRef.current = session;
-            if (old) {
+            if (old && old !== session) {
                 try {
                     old.close();
                 } catch {}
             }
+            if (session.__closed) {
+                lastError = new Error('Vertex AI Live session closed right after reconnecting');
+                continue; // never report "Reconnected!" on a dead socket
+            }
+            primarySender.flush(); // replay audio buffered during the gap
+            watchdog.reset();
             logTransportEvent('vertex.live.reconnected', { reason, attempt, turnCount: discussionMemory.getTurnCount() });
             sendToRenderer('update-status', 'Reconnected! Listening...');
             emitMemoryUpdate();
             return true;
         }
-        if (vertexParams) {
+        if (vertexParams === params) {
+            const why = lastError ? classify(lastError).message : 'no response from Vertex AI';
             sendToRenderer('reconnect-failed', {
-                message: `Lost the Vertex AI Live connection after ${VERTEX_MAX_RECONNECT_ATTEMPTS} attempts. Discussion memory is kept; restart the session to continue.`,
+                message: `Lost the Vertex AI Live connection (${why}). Discussion memory is kept; restart the session to continue.`,
             });
-            vertexParams = null;
-            if (cascade) cascade.stop();
-            cascade = null;
+            closeVertexSessions();
         }
         return false;
     } finally {
         vertexReconnecting = false;
     }
-}
-
-// Linear-interpolation resample of 16-bit mono PCM (SystemAudioDump 24 kHz -> 16 kHz for Vertex).
-function resamplePcm16(buffer, fromRate, toRate) {
-    if (fromRate === toRate) return buffer;
-    const inSamples = buffer.length / 2;
-    const outSamples = Math.floor((inSamples * toRate) / fromRate);
-    const out = Buffer.alloc(outSamples * 2);
-    const ratio = fromRate / toRate;
-    for (let i = 0; i < outSamples; i++) {
-        const pos = i * ratio;
-        const i0 = Math.floor(pos);
-        const i1 = Math.min(i0 + 1, inSamples - 1);
-        const frac = pos - i0;
-        const v = buffer.readInt16LE(i0 * 2) * (1 - frac) + buffer.readInt16LE(i1 * 2) * frac;
-        out.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(v))), i * 2);
-    }
-    return out;
 }
 
 async function attemptReconnect() {
@@ -1156,215 +1187,158 @@ async function attemptReconnect() {
     return false;
 }
 
-function killExistingSystemAudioDump() {
-    return new Promise(resolve => {
-        console.log('Checking for existing SystemAudioDump processes...');
+// ---- SystemAudioDump (macOS system audio) ----
 
-        // Kill any existing SystemAudioDump processes
-        const killProc = spawn('pkill', ['-f', 'SystemAudioDump'], {
-            stdio: 'ignore',
-        });
+const SAD_RATE = 24000;
+const SAD_CHUNK_BYTES = SAD_RATE * 2 * 2 * 0.1; // 100 ms of 24 kHz 16-bit stereo
 
-        killProc.on('close', code => {
-            if (code === 0) {
-                console.log('Killed existing SystemAudioDump processes');
-            } else {
-                console.log('No existing SystemAudioDump processes found');
-            }
-            resolve();
-        });
-
-        killProc.on('error', err => {
-            console.log('Error checking for existing processes (this is normal):', err.message);
-            resolve();
-        });
-
-        // Timeout after 2 seconds
-        setTimeout(() => {
-            killProc.kill();
-            resolve();
-        }, 2000);
-    });
+function pidFilePath() {
+    return path.join(getConfigDir(), 'SystemAudioDump.pid');
 }
 
-async function startMacOSAudioCapture(geminiSessionRef) {
+function removePidFile(pid) {
+    try {
+        if (fs.readFileSync(pidFilePath(), 'utf8').trim() === String(pid)) fs.unlinkSync(pidFilePath());
+    } catch {}
+}
+
+function isSystemAudioDumpPid(pid) {
+    try {
+        return /SystemAudioDump/.test(execFileSync('ps', ['-p', String(pid), '-o', 'comm='], { encoding: 'utf8', timeout: 2000 }));
+    } catch {
+        return false; // not running
+    }
+}
+
+// Crash recovery: kill only the pid we recorded on a previous run, and only if it still is SystemAudioDump.
+function killStaleSystemAudioDump() {
+    let pid;
+    try {
+        pid = Number(fs.readFileSync(pidFilePath(), 'utf8').trim());
+    } catch {
+        return;
+    }
+    if (Number.isInteger(pid) && pid > 1 && isSystemAudioDumpPid(pid)) {
+        try {
+            process.kill(pid, 'SIGKILL');
+            console.log('Killed orphaned SystemAudioDump from a previous run, pid', pid);
+        } catch {}
+    }
+    removePidFile(pid);
+}
+
+async function startMacOSAudioCapture() {
     if (process.platform !== 'darwin') return false;
-
-    // Kill any existing SystemAudioDump processes first
-    await killExistingSystemAudioDump();
-
-    console.log('Starting macOS audio capture with SystemAudioDump...');
+    stopMacOSAudioCapture();
+    killStaleSystemAudioDump();
 
     const { app } = require('electron');
-    const path = require('path');
+    const binary = app.isPackaged ? path.join(process.resourcesPath, 'SystemAudioDump') : path.join(__dirname, '../assets', 'SystemAudioDump');
+    const proc = spawn(binary, [], { stdio: ['ignore', 'pipe', 'pipe'] });
 
-    let systemAudioPath;
-    if (app.isPackaged) {
-        systemAudioPath = path.join(process.resourcesPath, 'SystemAudioDump');
-    } else {
-        systemAudioPath = path.join(__dirname, '../assets', 'SystemAudioDump');
+    // Listeners go on before anything else: a missing or quarantined binary emits 'error' asynchronously,
+    // and an unhandled 'error' event would crash the main process.
+    proc.on('error', err => {
+        console.error('SystemAudioDump failed:', err.message);
+        if (proc === systemAudioProc) systemAudioProc = null;
+        if (proc.pid) removePidFile(proc.pid);
+    });
+    proc.on('close', code => {
+        console.log('SystemAudioDump exited with code', code);
+        if (proc === systemAudioProc) systemAudioProc = null; // a newer process must not be orphaned
+        if (proc.pid) removePidFile(proc.pid);
+    });
+
+    const started = await new Promise(resolve => {
+        proc.once('spawn', () => resolve(true));
+        proc.once('error', () => resolve(false));
+    });
+    if (!started) return false;
+
+    systemAudioProc = proc;
+    try {
+        fs.mkdirSync(getConfigDir(), { recursive: true });
+        fs.writeFileSync(pidFilePath(), String(proc.pid), { mode: 0o600 });
+    } catch (e) {
+        console.warn('Could not write SystemAudioDump pidfile:', e.message);
     }
 
-    console.log('SystemAudioDump path:', systemAudioPath);
-
-    const spawnOptions = {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: {
-            ...process.env,
-        },
-    };
-
-    systemAudioProc = spawn(systemAudioPath, [], spawnOptions);
-
-    if (!systemAudioProc.pid) {
-        console.error('Failed to start SystemAudioDump');
-        return false;
-    }
-
-    console.log('SystemAudioDump started with PID:', systemAudioProc.pid);
-
-    const CHUNK_DURATION = 0.1;
-    const SAMPLE_RATE = 24000;
-    const BYTES_PER_SAMPLE = 2;
-    const CHANNELS = 2;
-    const CHUNK_SIZE = SAMPLE_RATE * BYTES_PER_SAMPLE * CHANNELS * CHUNK_DURATION;
-
-    let audioBuffer = Buffer.alloc(0);
-
-    systemAudioProc.stdout.on('data', data => {
-        audioBuffer = Buffer.concat([audioBuffer, data]);
-
-        while (audioBuffer.length >= CHUNK_SIZE) {
-            const chunk = audioBuffer.slice(0, CHUNK_SIZE);
-            audioBuffer = audioBuffer.slice(CHUNK_SIZE);
-
-            const monoChunk = CHANNELS === 2 ? convertStereoToMono(chunk) : chunk;
-
-            if (currentProviderMode === 'vertex') {
-                sendAudioToGemini(resamplePcm16(monoChunk, SAMPLE_RATE, 16000).toString('base64'), geminiSessionRef, 16000);
-            } else {
-                const base64Data = monoChunk.toString('base64');
-                sendAudioToGemini(base64Data, geminiSessionRef);
-            }
-
-            if (process.env.DEBUG_AUDIO) {
-                console.log(`Processed audio chunk: ${chunk.length} bytes`);
-                saveDebugAudio(monoChunk, 'system_audio');
-            }
+    // The loop drains whole chunks, so the residual stays below one chunk; backlog is capped in the AudioSender ring.
+    let pending = Buffer.alloc(0);
+    proc.stdout.on('data', data => {
+        pending = pending.length ? Buffer.concat([pending, data]) : data;
+        let offset = 0;
+        while (pending.length - offset >= SAD_CHUNK_BYTES) {
+            const mono = convertStereoToMono(pending.subarray(offset, offset + SAD_CHUNK_BYTES));
+            offset += SAD_CHUNK_BYTES;
+            routeAudio('system', resamplePcm16(mono, SAD_RATE, TARGET_RATE));
+            if (process.env.DEBUG_AUDIO) saveDebugAudio(mono, 'system_audio');
         }
-
-        const maxBufferSize = SAMPLE_RATE * BYTES_PER_SAMPLE * 1;
-        if (audioBuffer.length > maxBufferSize) {
-            audioBuffer = audioBuffer.slice(-maxBufferSize);
-        }
+        pending = Buffer.from(pending.subarray(offset));
     });
-
-    systemAudioProc.stderr.on('data', data => {
-        console.error('SystemAudioDump stderr:', data.toString());
-    });
-
-    systemAudioProc.on('close', code => {
-        console.log('SystemAudioDump process closed with code:', code);
-        systemAudioProc = null;
-    });
-
-    systemAudioProc.on('error', err => {
-        console.error('SystemAudioDump process error:', err);
-        systemAudioProc = null;
-    });
-
+    proc.stderr.on('data', data => console.error('SystemAudioDump stderr:', data.toString().trim()));
     return true;
 }
 
-function convertStereoToMono(stereoBuffer) {
-    const samples = stereoBuffer.length / 4;
-    const monoBuffer = Buffer.alloc(samples * 2);
-
-    for (let i = 0; i < samples; i++) {
-        const leftSample = stereoBuffer.readInt16LE(i * 4);
-        monoBuffer.writeInt16LE(leftSample, i * 2);
-    }
-
-    return monoBuffer;
-}
-
+// SIGTERM, then SIGKILL if it is still alive after 1 s.
 function stopMacOSAudioCapture() {
-    if (systemAudioProc) {
-        console.log('Stopping SystemAudioDump...');
-        systemAudioProc.kill('SIGTERM');
-        systemAudioProc = null;
-    }
-}
-
-async function sendAudioToGemini(base64Data, geminiSessionRef, sampleRate = 24000) {
-    if (!geminiSessionRef.current) return;
-
+    const proc = systemAudioProc;
+    if (!proc) return;
+    systemAudioProc = null;
     try {
-        process.stdout.write('.');
-        await geminiSessionRef.current.sendRealtimeInput({
-            audio: {
-                data: base64Data,
-                mimeType: `audio/pcm;rate=${sampleRate}`,
-            },
-        });
-    } catch (error) {
-        console.error('Error sending audio to Gemini:', error);
-    }
-}
-
-async function sendImageToGeminiHttp(base64Data, prompt) {
-    // Get available model based on rate limits
-    const model = getAvailableModel();
-
-    const apiKey = getApiKey();
-    if (!apiKey) {
-        return { success: false, error: 'No API key configured' };
-    }
-
-    try {
-        const ai = new GoogleGenAI({ apiKey: apiKey });
-
-        const contents = [
-            {
-                inlineData: {
-                    mimeType: 'image/jpeg',
-                    data: base64Data,
-                },
-            },
-            { text: prompt },
-        ];
-
-        console.log(`Sending image to ${model} (streaming)...`);
-        const response = await ai.models.generateContentStream({
-            model: model,
-            contents: contents,
-        });
-
-        // Increment count after successful call
-        incrementLimitCount(model);
-
-        // Stream the response
-        let fullText = '';
-        let isFirst = true;
-        for await (const chunk of response) {
-            const chunkText = chunk.text;
-            if (chunkText) {
-                fullText += chunkText;
-                // Send to renderer - new response for first chunk, update for subsequent
-                sendToRenderer(isFirst ? 'new-response' : 'update-response', fullText);
-                isFirst = false;
-            }
+        proc.kill('SIGTERM');
+    } catch {}
+    const timer = setTimeout(() => {
+        if (proc.exitCode === null && proc.signalCode === null) {
+            try {
+                proc.kill('SIGKILL');
+            } catch {}
         }
+    }, 1000);
+    timer.unref();
+}
 
-        console.log(`Image response completed from ${model}`);
+// Renderer audio (mic, Windows loopback, Linux system audio): validate, resample to 16 kHz, route by audioMode.
+function acceptRendererAudio(source, payload) {
+    const { data, mimeType } = payload || {};
+    const rate = parsePcmRate(mimeType);
+    if (typeof data !== 'string' || !rate || data.length > 1_000_000) return { success: false, error: 'Invalid audio chunk' };
+    if (!vertexParams) return { success: false, error: 'No active session' };
+    const pcm = Buffer.from(data, 'base64');
+    routeAudio(source, resamplePcm16(pcm.subarray(0, pcm.length - (pcm.length % 2)), rate, TARGET_RATE));
+    return { success: true };
+}
 
-        // Save screen analysis to history
+// ---- Screenshot analysis through Vertex AI ----
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+async function sendImageToVertex(base64Data, prompt) {
+    const settings = getVertexSettings();
+    const model = settings.cascadeModel;
+    try {
+        const client = createVertexGenAIClient(settings);
+        const systemInstruction = vertexParams
+            ? vertexSystemPrompt()
+            : getSystemPrompt('discussant', getPreferences().customPrompt || '', false, loadPrepContext());
+        const stream = await client.models.generateContentStream({
+            model,
+            contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: base64Data } }, { text: prompt }] }],
+            config: { systemInstruction, thinkingConfig: { thinkingLevel: resolveThinkingLevel(model, settings.thinkingLevel) } },
+        });
+        let fullText = '';
+        for await (const chunk of stream) {
+            const t = cascadeChunkText(chunk);
+            if (!t) continue;
+            sendToRenderer(fullText ? 'update-response' : 'new-response', (fullText += t));
+        }
         saveScreenAnalysis(prompt, fullText, model);
-
-        return { success: true, text: fullText, model: model };
+        if (fullText) discussionMemory.addAssistantAnswer('[Screen analysis]', fullText);
+        return { success: true, text: fullText, model };
     } catch (error) {
-        console.error('Error sending image to Gemini HTTP:', error);
-        return { success: false, error: error.message };
+        const message = classify(error, settings).message;
+        console.error('Screen analysis failed:', message);
+        return { success: false, error: message };
     }
 }
 
@@ -1375,17 +1349,13 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
     ipcMain.handle('initialize-vertex', async (event, profile, language) => {
         const str = v => (typeof v === 'string' && v.length < 200 ? v : undefined);
         currentProviderMode = 'vertex';
-        const session = await initializeVertexSession({
+        const result = await initializeVertexSession({
             profile: str(profile) || 'discussant',
             customPrompt: getPreferences().customPrompt || '',
             language: str(language) || 'en-US',
         });
-        if (session) {
-            geminiSessionRef.current = session;
-            return true;
-        }
-        currentProviderMode = 'byok';
-        return false;
+        if (!result.success) currentProviderMode = 'byok';
+        return result;
     });
 
     ipcMain.handle('vertex:check-auth', async (event, overrides) => {
@@ -1429,75 +1399,37 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
         return false;
     });
 
-    ipcMain.handle('send-audio-content', async (event, { data, mimeType }) => {
-        if (!geminiSessionRef.current) return { success: false, error: 'No active Gemini session' };
-        try {
-            process.stdout.write('.');
-            await geminiSessionRef.current.sendRealtimeInput({
-                audio: { data: data, mimeType: mimeType },
-            });
-            return { success: true };
-        } catch (error) {
-            console.error('Error sending system audio:', error);
-            return { success: false, error: error.message };
-        }
-    });
+    // System audio captured in the renderer (Windows loopback, Linux getDisplayMedia).
+    ipcMain.handle('send-audio-content', async (event, payload) => acceptRendererAudio('system', payload));
 
-    // Handle microphone audio on a separate channel
-    ipcMain.handle('send-mic-audio-content', async (event, { data, mimeType }) => {
-        if (!geminiSessionRef.current) return { success: false, error: 'No active Gemini session' };
-        try {
-            process.stdout.write(',');
-            await geminiSessionRef.current.sendRealtimeInput({
-                audio: { data: data, mimeType: mimeType },
-            });
-            return { success: true };
-        } catch (error) {
-            console.error('Error sending mic audio:', error);
-            return { success: false, error: error.message };
-        }
-    });
+    // Microphone: the other party in mic_only mode, the user's own voice (separate session) in 'both'.
+    ipcMain.handle('send-mic-audio-content', async (event, payload) => acceptRendererAudio('mic', payload));
 
-    ipcMain.handle('send-image-content', async (event, { data, prompt }) => {
-        try {
-            if (!data || typeof data !== 'string') {
-                console.error('Invalid image data received');
-                return { success: false, error: 'Invalid image data' };
-            }
-
-            const buffer = Buffer.from(data, 'base64');
-
-            if (buffer.length < 1000) {
-                console.error(`Image buffer too small: ${buffer.length} bytes`);
-                return { success: false, error: 'Image buffer too small' };
-            }
-
-            process.stdout.write('!');
-
-            const result = hasGroqKey() ? await sendImageToGroq(data, prompt) : await sendImageToGeminiHttp(data, prompt);
-            return result;
-        } catch (error) {
-            console.error('Error sending image:', error);
-            return { success: false, error: error.message };
-        }
+    ipcMain.handle('send-image-content', async (event, { data, prompt } = {}) => {
+        if (!data || typeof data !== 'string') return { success: false, error: 'Invalid image data' };
+        const bytes = Buffer.byteLength(data, 'base64');
+        if (bytes < 1000 || bytes > MAX_IMAGE_BYTES) return { success: false, error: 'Invalid image size' };
+        const text =
+            typeof prompt === 'string' && prompt.trim() && prompt.length <= 4000
+                ? prompt.trim()
+                : 'Explain what is on this screen and how it relates to the meeting.';
+        return sendImageToVertex(data, text);
     });
 
     ipcMain.handle('send-text-message', async (event, text) => {
-        if (!text || typeof text !== 'string' || text.trim().length === 0) {
+        if (!text || typeof text !== 'string' || text.trim().length === 0 || text.length > 20000) {
             return { success: false, error: 'Invalid text message' };
         }
 
         if (currentProviderMode === 'vertex' && cascade) {
             discussionMemory.addUserUtterance(text.trim());
-            cascade.answer(text.trim()); // streams via new-response/update-response
+            cascade.answer(text.trim(), { source: 'user' }); // streams via new-response/update-response
             return { success: true };
         }
 
-        if (!geminiSessionRef.current) return { success: false, error: 'No active Gemini session' };
+        if (!geminiSessionRef.current) return { success: false, error: 'No active session' };
 
         try {
-            console.log('Sending text message:', text);
-
             if (currentProviderMode === 'vertex') {
                 vertexTurn.typed = text.trim();
             } else if (hasGroqKey()) {
@@ -1508,50 +1440,34 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
             await geminiSessionRef.current.sendRealtimeInput({ text: text.trim() });
             return { success: true };
         } catch (error) {
-            console.error('Error sending text:', error);
+            console.error('Error sending text:', error.message);
             return { success: false, error: error.message };
         }
     });
 
-    ipcMain.handle('start-macos-audio', async event => {
-        if (process.platform !== 'darwin') {
-            return {
-                success: false,
-                error: 'macOS audio capture only available on macOS',
-            };
-        }
-
+    ipcMain.handle('start-macos-audio', async () => {
+        if (process.platform !== 'darwin') return { success: false, error: 'macOS audio capture only available on macOS' };
         try {
-            const success = await startMacOSAudioCapture(geminiSessionRef);
-            return { success };
+            const success = await startMacOSAudioCapture();
+            return success ? { success } : { success, error: 'SystemAudioDump could not start (missing, not executable or quarantined)' };
         } catch (error) {
-            console.error('Error starting macOS audio capture:', error);
+            console.error('Error starting macOS audio capture:', error.message);
             return { success: false, error: error.message };
         }
     });
 
-    ipcMain.handle('stop-macos-audio', async event => {
-        try {
-            stopMacOSAudioCapture();
-            return { success: true };
-        } catch (error) {
-            console.error('Error stopping macOS audio capture:', error);
-            return { success: false, error: error.message };
-        }
+    ipcMain.handle('stop-macos-audio', async () => {
+        stopMacOSAudioCapture();
+        return { success: true };
     });
 
-    ipcMain.handle('close-session', async event => {
+    ipcMain.handle('close-session', async () => {
         try {
             stopMacOSAudioCapture();
 
             if (currentProviderMode === 'vertex') {
                 commitVertexTurn();
-                if (cascade) cascade.stop();
-                cascade = null;
-                vertexParams = null; // stops reconnects
-                const session = geminiSessionRef.current;
-                geminiSessionRef.current = null;
-                if (session) session.close();
+                closeVertexSessions();
                 closeTransportLog();
                 sendToRenderer('update-status', 'Session closed');
                 return { success: true };
@@ -1577,7 +1493,7 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
     });
 
     // Conversation history IPC handlers
-    ipcMain.handle('get-current-session', async event => {
+    ipcMain.handle('get-current-session', async () => {
         try {
             return { success: true, data: getCurrentSessionData() };
         } catch (error) {
@@ -1586,7 +1502,7 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
         }
     });
 
-    ipcMain.handle('start-new-session', async event => {
+    ipcMain.handle('start-new-session', async () => {
         try {
             initializeNewSession();
             return { success: true, sessionId: currentSessionId };
@@ -1596,23 +1512,14 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
         }
     });
 
-    ipcMain.handle('update-google-search-setting', async (event, enabled) => {
-        try {
-            console.log('Google Search setting updated to:', enabled);
-            // The setting is already saved in localStorage by the renderer
-            // This is just for logging/confirmation
-            return { success: true };
-        } catch (error) {
-            console.error('Error updating Google Search setting:', error);
-            return { success: false, error: error.message };
-        }
-    });
+    ipcMain.handle('update-google-search-setting', async () => ({ success: true }));
 }
 
 module.exports = {
     initializeGeminiSession,
     initializeVertexSession,
     reconnectVertex,
+    routeAudio,
     resamplePcm16,
     getEnabledTools,
     getStoredSetting,
@@ -1620,12 +1527,10 @@ module.exports = {
     initializeNewSession,
     saveConversationTurn,
     getCurrentSessionData,
-    killExistingSystemAudioDump,
     startMacOSAudioCapture,
     convertStereoToMono,
     stopMacOSAudioCapture,
-    sendAudioToGemini,
-    sendImageToGeminiHttp,
+    sendImageToVertex,
     setupGeminiIpcHandlers,
     formatSpeakerResults,
 };

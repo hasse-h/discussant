@@ -121,6 +121,55 @@ function buildGoogleAuthOptions(cfg) {
     return { scopes: SCOPES };
 }
 
+const ADC_LOGIN = "run 'gcloud auth application-default login'";
+
+function errorStatus(e) {
+    const s = Number(e?.status ?? e?.code ?? e?.response?.status);
+    if (Number.isFinite(s) && s >= 100) return s;
+    const m = /\b(401|403|404|429|50[0-4])\b/.exec(e?.message || '');
+    return m ? Number(m[1]) : null;
+}
+
+// Map auth / quota / routing failures to an actionable Vertex AI message. Never includes tokens.
+function classifyVertexError(e, { project, location } = {}) {
+    const msg = String(e?.message || e || '');
+    const status = errorStatus(e);
+    if (/invalid_grant|invalid_rapt|reauth|token has been expired or revoked|refresh token/i.test(msg)) {
+        return { kind: 'auth_expired', status, message: `Vertex AI authentication expired — ${ADC_LOGIN}` };
+    }
+    if (/could not load the default credentials|no application default credentials/i.test(msg)) {
+        return { kind: 'no_credentials', status, message: `No Google Cloud credentials found — ${ADC_LOGIN}` };
+    }
+    if (status === 401 || /UNAUTHENTICATED|invalid authentication credentials/i.test(msg)) {
+        return {
+            kind: 'unauthenticated',
+            status: 401,
+            message: `Vertex AI rejected the credentials (401) — ${ADC_LOGIN}, or refresh the access token`,
+        };
+    }
+    if (status === 403 || /PERMISSION_DENIED/i.test(msg)) {
+        return {
+            kind: 'permission_denied',
+            status: 403,
+            message: `Vertex AI permission denied (403) — enable the Vertex AI API in project "${project || '?'}" and grant your account roles/aiplatform.user`,
+        };
+    }
+    if (status === 404 || /NOT_FOUND|not found|is not supported/i.test(msg)) {
+        return {
+            kind: 'not_found',
+            status: 404,
+            message: `Vertex AI model or region not found (404) — check the model name and location "${location || '?'}" in AI Settings`,
+        };
+    }
+    if (status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(msg)) {
+        return { kind: 'quota', status: 429, message: 'Vertex AI quota exceeded (429) — wait a minute or request a higher quota' };
+    }
+    if ((status && status >= 500) || /UNAVAILABLE|INTERNAL|DEADLINE_EXCEEDED/i.test(msg)) {
+        return { kind: 'server', status, message: `Vertex AI service error${status ? ` (${status})` : ''} — retrying usually helps` };
+    }
+    return { kind: 'other', status, message: `Vertex AI error: ${msg}` };
+}
+
 async function checkVertexAuthStatus(config = {}) {
     const cfg = resolveVertexConfig(config);
     const base = {
@@ -132,22 +181,23 @@ async function checkVertexAuthStatus(config = {}) {
         model: cfg.mode === 'cascade' ? `${cfg.sttModel} -> ${cfg.cascadeModel}` : cfg.model,
     };
     if (!cfg.project) return { ...base, ok: false, message: 'No GCP project set and none found in gcloud config' };
-    if (!VERTEX_LOCATIONS.includes(cfg.location)) base.warning = `Location "${cfg.location}" is not one of ${VERTEX_LOCATIONS.join(', ')}`;
+    const warnings = [];
+    if (!VERTEX_LOCATIONS.includes(cfg.location)) warnings.push(`Location "${cfg.location}" is not one of ${VERTEX_LOCATIONS.join(', ')}`);
     if (cfg.mode === 'cascade' && /helium/i.test(cfg.cascadeModel) && !['global', 'us'].includes(cfg.location)) {
-        base.warning = `${cfg.cascadeModel} is served from 'global' or 'us', not "${cfg.location}"`;
+        warnings.push(`${cfg.cascadeModel} is served from 'global' or 'us', not "${cfg.location}"`);
     }
+    if (cfg.authMode === 'access_token') warnings.push('Access tokens expire after about 1 hour and cannot be refreshed; use ADC for long meetings');
+    if (warnings.length) base.warning = warnings.join('; ');
     try {
-        const opts = buildGoogleAuthOptions(cfg);
-        if (cfg.authMode === 'adc' && !detectGcloudDefaults().adcAvailable) {
-            return { ...base, ok: false, message: 'No Application Default Credentials. Run: gcloud auth application-default login' };
-        }
+        // ADC also covers GOOGLE_APPLICATION_CREDENTIALS and the GCE metadata server, so a missing local file is not an error.
         const { GoogleAuth } = require('google-auth-library');
-        const auth = new GoogleAuth(opts);
+        const auth = new GoogleAuth(buildGoogleAuthOptions(cfg));
         const token = await auth.getAccessToken();
         if (!token) return { ...base, ok: false, message: 'Credentials did not yield an access token' };
         return { ...base, ok: true, message: 'Vertex AI credentials OK' };
     } catch (e) {
-        return { ...base, ok: false, message: e.message };
+        const c = classifyVertexError(e, cfg);
+        return { ...base, ok: false, kind: c.kind, message: c.message };
     }
 }
 
@@ -169,6 +219,7 @@ module.exports = {
     detectGcloudDefaults,
     resolveVertexConfig,
     checkVertexAuthStatus,
+    classifyVertexError,
     createVertexGenAIClient,
     parseIni,
 };

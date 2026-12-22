@@ -472,15 +472,27 @@ export class CheatingDaddyApp extends LitElement {
     // ── Session start ──
 
     async handleStart() {
+        if (this._starting) return; // Cmd+Enter reaches both the view and the window shortcut
+        this._starting = true;
+        try {
+            await this._start();
+        } finally {
+            this._starting = false;
+        }
+    }
+
+    async _start() {
+        this._startError = '';
         // Contract with the Vertex backend (src/utils/gemini.js): main process reads vertex* prefs itself.
-        const success = await window.electronAPI.invoke('initialize-vertex', this.selectedProfile, this.selectedLanguage).catch(err => {
+        const result = await window.electronAPI.invoke('initialize-vertex', this.selectedProfile, this.selectedLanguage).catch(err => {
             console.error('Vertex init failed:', err);
-            return false;
+            return { success: false, error: 'Vertex AI error: ' + err.message };
         });
-        if (!success) {
-            this.setStatus('error');
-            const mainView = this.shadowRoot.querySelector('main-view');
-            if (mainView && mainView.triggerApiKeyError) mainView.triggerApiKeyError();
+        if (!result || !result.success) {
+            // Shows the classified Vertex AI reason (auth expired, permission, quota...), never a generic API-key error.
+            this._startError = (result && result.error) || 'Vertex AI session could not start';
+            this.setStatus(this._startError);
+            this.requestUpdate();
             return;
         }
         this.setStatus('Live');
@@ -553,7 +565,13 @@ export class CheatingDaddyApp extends LitElement {
     renderCurrentView() {
         switch (this.currentView) {
             case 'main':
-                return html` <main-view .onStart=${() => this.handleStart()} .onOpenAiSettings=${() => this.navigate('ai-customize')}></main-view> `;
+                return html`
+                    <main-view
+                        .onStart=${() => this.handleStart()}
+                        .startError=${this._startError || ''}
+                        .onOpenAiSettings=${() => this.navigate('ai-customize')}
+                    ></main-view>
+                `;
 
             case 'ai-customize':
                 return html`

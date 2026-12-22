@@ -1,12 +1,29 @@
 // Running memory of the whole meeting: transcript, Q&A pairs, and a budgeted reconnect context.
 // shortcut: summary is extractive (truncated earlier turns), not LLM-written; upgrade if long meetings need better recall.
 
-const QUESTION_START =
-    /^(who|what|when|where|why|how|which|whose|whom|is|are|was|were|do|does|did|can|could|would|will|should|shall|may|might|have|has|had|tell me|explain|describe|walk me|give me|share|talk about)\b/i;
+// English-only gate (owner preference). Auxiliary verbs count only when a subject follows ("Do you...", "Have you..."),
+// so imperatives and fillers ("Do not worry", "Will do", "May be") stay statements.
+const WH_START = /^(who|what|when|where|why|how|which|whose|whom)\b/i;
+const AUX_START =
+    /^(is|are|was|were|do|does|did|can|could|would|will|should|shall|may|might|have|has|had)(n't)?\s+(you|we|i|they|he|she|it|there|this|that|these|those|the|your|our|their|my|his|her|its|any|anyone|anybody|someone|somebody|everyone|everybody|people|a|an)\b/i;
+const ASK_START = /^(tell me|tell us|explain|describe|walk me|walk us|give me|talk about)\b/i;
+const LEAD_FILLER = /^(so|and|but|ok(ay)?|well|right|also|then|alright|um+|uh+|now|just)\b[\s,]*/i;
+// Whole-utterance social phrases and acknowledgments; never questions even with a trailing '?'.
+const SOCIAL =
+    /^(have (a|an) (good|great|nice|lovely|wonderful|safe|fun|productive|happy)\b[^?]*|have fun\b[^?]*|have a good one|do(n't| not) worry\b[^?]*|do let me know\b[^?]*|let me know\b[^?]*|sounds (good|great|fine|perfect)|will do|can do|may ?be|is that so|is it|really|right|okay|ok|sure|cool|got it|i see|thanks?( you)?( so much)?|thank you( very much)?|you too|same to you|no worries)[\s.!?,]*$/i;
 
+function isQuestionClause(clause) {
+    let t = clause.trim();
+    if (!t || SOCIAL.test(t)) return false;
+    if (t.includes('?')) return true;
+    for (let i = 0; i < 3 && LEAD_FILLER.test(t); i++) t = t.replace(LEAD_FILLER, '');
+    return WH_START.test(t) || AUX_START.test(t) || ASK_START.test(t);
+}
+
+// A turn is a question if any clause is ("Have a good one, but what about pricing?").
 function isQuestion(text) {
-    const t = text.trim();
-    return t.includes('?') || QUESTION_START.test(t);
+    const t = (text || '').replace(/[\u2018\u2019]/g, "'");
+    return t.split(/(?<=[,;.!?])\s+/).some(isQuestionClause);
 }
 
 function clip(text, max) {
@@ -89,12 +106,8 @@ class DiscussionMemory {
         return kept.join('\n');
     }
 
-    // maxChars ~ 4 chars/token; default stays far below the 128K-token context.
-    buildReconnectContext({ maxChars = 24000, recentShare = 0.6 } = {}) {
-        if (this.transcript.length === 0) {
-            this._lastSummaryLength = 0;
-            return '';
-        }
+    // Newest turns verbatim within recentShare of the budget, earlier turns compressed into a summary.
+    _window(maxChars, recentShare) {
         const recentBudget = Math.floor(maxChars * recentShare);
         const recent = [];
         let used = 0;
@@ -110,6 +123,26 @@ class DiscussionMemory {
         }
         const earlier = this.transcript.slice(0, this.transcript.length - recent.length);
         const summary = earlier.length ? this._buildSummary(earlier, maxChars - used - 400) : '';
+        return { summary, recent };
+    }
+
+    // Cascade transcript: verbatim while it fits (append-only, so the prompt prefix stays cacheable), budgeted after.
+    buildTranscriptWindow({ maxChars = 120000 } = {}) {
+        const full = this.buildTranscript();
+        if (full.length <= maxChars) return full;
+        const { summary, recent } = this._window(maxChars, 0.7);
+        return [summary && `Summary of earlier discussion:\n${summary}`, `Most recent turns (verbatim):\n${recent.join('\n')}`]
+            .filter(Boolean)
+            .join('\n\n');
+    }
+
+    // maxChars ~ 4 chars/token; default stays far below the 128K-token context.
+    buildReconnectContext({ maxChars = 24000, recentShare = 0.6 } = {}) {
+        if (this.transcript.length === 0) {
+            this._lastSummaryLength = 0;
+            return '';
+        }
+        const { summary, recent } = this._window(maxChars, recentShare);
         this._lastSummaryLength = summary.length;
 
         const parts = ['Session reconnected mid-meeting. Stay consistent with everything below; do not answer these past questions again.'];

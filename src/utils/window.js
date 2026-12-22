@@ -37,7 +37,8 @@ function createWindow(sendToRenderer, geminiSessionRef) {
                 .then(sources => {
                     // No screen source (permission denied or headless): deny instead of passing undefined.
                     if (!sources.length) return callback({});
-                    callback({ video: sources[0], audio: 'loopback' });
+                    // Loopback only when audio was asked for: screenshot-only requests stay video-only.
+                    callback(request.audioRequested ? { video: sources[0], audio: 'loopback' } : { video: sources[0] });
                 })
                 .catch(error => {
                     console.error('Screen source lookup failed:', error);

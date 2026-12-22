@@ -129,6 +129,12 @@ export class MainView extends LitElement {
             opacity: 0.9;
         }
 
+        .start-error {
+            margin-top: 8px;
+            color: var(--error-color);
+            font-size: 12px;
+        }
+
         .start-button.disabled {
             opacity: 0.5;
             cursor: not-allowed;
@@ -150,6 +156,7 @@ export class MainView extends LitElement {
     static properties = {
         onStart: { type: Function },
         isInitializing: { type: Boolean },
+        startError: { type: String },
         onOpenAiSettings: { type: Function },
         _vertex: { state: true },
     };
@@ -279,7 +286,7 @@ export class MainView extends LitElement {
                 <prep-materials-panel></prep-materials-panel>
             </section>
 
-            ${this._renderStartButton()}
+            ${this._renderStartButton()} ${this.startError ? html`<div class="start-error" role="alert">${this.startError}</div>` : ''}
         `;
     }
 
