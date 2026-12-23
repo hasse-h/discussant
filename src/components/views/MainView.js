@@ -85,13 +85,14 @@ export class MainView extends LitElement {
             background: var(--start-button-background, var(--accent));
             color: var(--start-button-color, var(--bg-app));
             border: none;
-            padding: 12px var(--space-md);
+            padding: 10px var(--space-lg);
             border-radius: var(--radius-sm);
             font-size: var(--font-size-base);
             font-weight: var(--font-weight-semibold);
             cursor: pointer;
-            width: 100%;
-            display: flex;
+            width: auto;
+            align-self: flex-start;
+            display: inline-flex;
             align-items: center;
             justify-content: center;
             gap: var(--space-sm);
