@@ -680,8 +680,8 @@ export class AssistantView extends LitElement {
     _renderStatusBar() {
         const status = (this.statusText || '').toLowerCase();
         const isErr = status.includes('error');
-        const isLive = !isErr && status.includes('live');
-        const label = isErr ? 'Error' : isLive ? 'Live' : this.statusText || 'Connecting';
+        const isLive = !isErr && (status.includes('live') || status.includes('listening'));
+        const label = isErr ? 'Error' : status.includes('live') ? 'Live' : this.statusText || 'Connecting';
         return html`
             <div class="status-bar" role="status" aria-live="polite">
                 <span class="live-dot ${isLive ? 'on' : isErr ? 'err' : ''}"></span>
