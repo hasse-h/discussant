@@ -206,6 +206,12 @@ export class PrepMaterialsPanel extends LitElement {
             color: var(--text-muted);
         }
 
+        .sub-section {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
         .auto-prep-section {
             display: flex;
             flex-direction: column;
@@ -442,41 +448,56 @@ export class PrepMaterialsPanel extends LitElement {
                     </div>
                 </div>
 
-                <div
-                    class="dropzone ${this._dragging ? 'dragging' : ''}"
-                    @dragover=${this._onDragOver}
-                    @dragleave=${this._onDragLeave}
-                    @drop=${this._onDrop}
-                >
-                    Drop .txt, .md, .html, .pdf, .docx, .csv or .json files here
+                <div class="sub-section">
+                    <span class="auto-prep-title">Prep Brief</span>
+                    <textarea
+                        aria-label="Prep Brief"
+                        maxlength="20000"
+                        placeholder="Meeting brief, talking points, key facts..."
+                        .value=${this._notes}
+                        @input=${this._onNotesInput}
+                        @blur=${() => this._notesTimer && this._flushNotes()}
+                    ></textarea>
                 </div>
 
-                ${
-                    this._files.length
-                        ? html`<ul class="file-list">
-                              ${this._files.map(
-                                  f =>
-                                      html`<li class="file" title=${f.preview || ''}>
-                                          <span class="badge">${f.ext}</span>
-                                          <span class="name">${f.name}</span>
-                                          <span
-                                              class="chars ${f.truncated ? 'truncated' : ''}"
-                                              title=${f.truncated ? 'Truncated to fit the size limit' : ''}
-                                              >${formatChars(f.charCount)}${f.truncated ? ' (truncated)' : ''}</span
-                                          >
-                                          <button
-                                              class="remove"
-                                              aria-label="Remove ${f.name}"
-                                              ?disabled=${this._busy}
-                                              @click=${() => this._removeFile(f.id)}
-                                          >
-                                              ×
-                                          </button>
-                                      </li>`
-                              )}
-                          </ul>`
-                        : ''
-                }
+                <div class="sub-section">
+                    <span class="auto-prep-title">Upload Materials</span>
+                    <div
+                        class="dropzone ${this._dragging ? 'dragging' : ''}"
+                        @dragover=${this._onDragOver}
+                        @dragleave=${this._onDragLeave}
+                        @drop=${this._onDrop}
+                    >
+                        Drop .txt, .md, .html, .pdf, .docx, .csv or .json files here
+                    </div>
+
+                    ${
+                        this._files.length
+                            ? html`<ul class="file-list">
+                                  ${this._files.map(
+                                      f =>
+                                          html`<li class="file" title=${f.preview || ''}>
+                                              <span class="badge">${f.ext}</span>
+                                              <span class="name">${f.name}</span>
+                                              <span
+                                                  class="chars ${f.truncated ? 'truncated' : ''}"
+                                                  title=${f.truncated ? 'Truncated to fit the size limit' : ''}
+                                                  >${formatChars(f.charCount)}${f.truncated ? ' (truncated)' : ''}</span
+                                              >
+                                              <button
+                                                  class="remove"
+                                                  aria-label="Remove ${f.name}"
+                                                  ?disabled=${this._busy}
+                                                  @click=${() => this._removeFile(f.id)}
+                                              >
+                                                  ×
+                                              </button>
+                                          </li>`
+                                  )}
+                              </ul>`
+                            : ''
+                    }
+                </div>
 
                 ${
                     this._autoPrep.length
@@ -513,15 +534,6 @@ export class PrepMaterialsPanel extends LitElement {
                               </div>`
                         : ''
                 }
-
-                <textarea
-                    aria-label="Pre-meeting notes"
-                    maxlength="20000"
-                    placeholder="Meeting brief, talking points, key facts..."
-                    .value=${this._notes}
-                    @input=${this._onNotesInput}
-                    @blur=${() => this._notesTimer && this._flushNotes()}
-                ></textarea>
 
                 ${
                     this._error
