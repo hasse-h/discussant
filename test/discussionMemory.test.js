@@ -137,7 +137,7 @@ test('createVertexGenAIClient builds a vertex client for access_token mode', () 
 
 test('discussant prompt is default and includes prep materials', () => {
     const p = getSystemPrompt('unknown-profile', 'ctx', false, 'PREP FACT 42');
-    assert.match(p, /Discussant/);
+    assert.match(p, /White Sun/);
     assert.match(p, /PREP FACT 42/);
     assert.ok(!getSystemPrompt('discussant', '', false).includes('preparatory materials\n-----'));
 });

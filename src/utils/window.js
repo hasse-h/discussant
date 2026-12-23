@@ -232,7 +232,7 @@ async function confirmEmergencyErase(mainWindow, geminiSessionRef) {
             defaultId: 0,
             cancelId: 0,
             title: 'Emergency erase',
-            message: 'Erase all Discussant data and quit?',
+            message: 'Erase all White Sun data and quit?',
             detail: 'This deletes settings, credentials, history, prep materials and logs. It cannot be undone.',
         });
         if (response !== 1) return;

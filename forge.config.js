@@ -5,12 +5,15 @@ module.exports = {
     packagerConfig: {
         asar: true,
         extraResource: ['./src/assets/SystemAudioDump'],
-        name: 'Discussant',
+        name: 'White Sun',
+        // Keep the previous bundle identifier so macOS treats the renamed app as the same app
+        // (microphone and screen & system audio recording permissions stay granted).
+        appBundleId: 'com.electron.discussant',
         icon: 'src/assets/logo',
         extendInfo: {
-            NSMicrophoneUsageDescription: 'Discussant listens to your microphone to transcribe the meeting and answer questions.',
-            NSAudioCaptureUsageDescription: 'Discussant captures system audio to transcribe the other meeting participants.',
-            NSScreenCaptureUsageDescription: 'Discussant captures the screen only when you ask it about what is shown.',
+            NSMicrophoneUsageDescription: 'White Sun listens to your microphone to transcribe the meeting and answer questions.',
+            NSAudioCaptureUsageDescription: 'White Sun captures system audio to transcribe the other meeting participants.',
+            NSScreenCaptureUsageDescription: 'White Sun captures the screen only when you ask it about what is shown.',
         },
         // Keep dev-only files out of the app bundle. Patterns are matched against paths relative to the project root.
         ignore: [
@@ -45,8 +48,8 @@ module.exports = {
             name: '@electron-forge/maker-squirrel',
             config: {
                 name: 'discussant',
-                productName: 'Discussant',
-                shortcutName: 'Discussant',
+                productName: 'White Sun',
+                shortcutName: 'White Sun',
                 createDesktopShortcut: true,
                 createStartMenuShortcut: true,
             },
@@ -60,8 +63,8 @@ module.exports = {
             platforms: ['linux'],
             config: {
                 options: {
-                    name: 'Discussant',
-                    productName: 'Discussant',
+                    name: 'White Sun',
+                    productName: 'White Sun',
                     genericName: 'AI Assistant',
                     description: 'Real-time meeting Q&A assistant',
                     categories: ['Office'],

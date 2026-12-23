@@ -319,7 +319,7 @@ export class MainView extends LitElement {
     render() {
         return html`
             <div class="form-wrapper">
-                <div class="page-title">Discussant <span class="mode-suffix">Vertex AI</span></div>
+                <div class="page-title">White Sun <span class="mode-suffix">Vertex AI</span></div>
                 <div class="page-subtitle">Real-time meeting Q&A powered by Vertex AI Gemini Live</div>
                 ${this._renderVertexMode()}
             </div>

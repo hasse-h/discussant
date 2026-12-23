@@ -242,7 +242,7 @@ export class CustomizeView extends LitElement {
 
     getProfiles() {
         return [
-            { value: 'discussant', name: 'Meeting Q&A (Discussant)' },
+            { value: 'discussant', name: 'Meeting Q&A (White Sun)' },
             { value: 'interview', name: 'Job Interview' },
             { value: 'sales', name: 'Sales Call' },
             { value: 'meeting', name: 'Business Meeting' },
@@ -300,7 +300,7 @@ export class CustomizeView extends LitElement {
 
     getKeybindActions() {
         return [
-            { key: 'toggleVisibility', name: 'Hide / Unhide Window', description: 'Globally hide or show Discussant without stopping listening' },
+            { key: 'toggleVisibility', name: 'Hide / Unhide Window', description: 'Globally hide or show White Sun without stopping listening' },
             { key: 'nextStep', name: 'Ask Next Step', description: 'Take screenshot and ask for next step' },
             { key: 'previousResponse', name: 'Previous Response', description: 'Move to previous AI response' },
             { key: 'nextResponse', name: 'Next Response', description: 'Move to next AI response' },

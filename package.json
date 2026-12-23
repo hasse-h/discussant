@@ -1,6 +1,6 @@
 {
     "name": "discussant",
-    "productName": "Discussant",
+    "productName": "White Sun",
     "version": "0.9.0",
     "description": "Real-time meeting Q&A assistant powered by Vertex AI Gemini Live. Fork of sohzm/cheating-daddy (GPL-3.0).",
     "main": "src/index.js",
