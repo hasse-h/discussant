@@ -1,0 +1,274 @@
+// Loads the real Lit components in node with a minimal DOM stub and drives their methods directly (no rendering).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+const bus = new EventTarget();
+const timers = [];
+Object.assign(globalThis, {
+    HTMLElement: class HTMLElement {
+        attachShadow() {
+            return {};
+        }
+        addEventListener() {}
+        removeEventListener() {}
+    },
+    customElements: { define() {}, get() {} },
+    document: {
+        createElement: () => ({ style: {}, setAttribute() {}, content: {} }),
+        createTreeWalker: () => ({}),
+        adoptedStyleSheets: [],
+        head: { appendChild() {} },
+        documentElement: { style: { props: {}, setProperty(k, v) { this.props[k] = v; } } },
+    },
+    window: globalThis,
+    CSSStyleSheet: class {
+        replaceSync() {}
+    },
+    MutationObserver: class {
+        observe() {}
+    },
+    NodeFilter: { SHOW_COMMENT: 128 },
+    addEventListener: bus.addEventListener.bind(bus),
+    removeEventListener: bus.removeEventListener.bind(bus),
+    dispatchEvent: bus.dispatchEvent.bind(bus),
+});
+for (const n of ['Document', 'DocumentFragment', 'Element', 'Node', 'Text', 'Comment', 'HTMLTemplateElement', 'HTMLSlotElement', 'ShadowRoot']) globalThis[n] ??= class {};
+
+const load = async rel => import(pathToFileURL(path.join(__dirname, '..', 'src', 'components', rel)).href);
+const instance = (Cls, fields = {}) => Object.assign(Object.create(Cls.prototype), { requestUpdate() {} }, fields);
+const deferred = () => {
+    const d = {};
+    d.promise = new Promise((resolve, reject) => Object.assign(d, { resolve, reject }));
+    return d;
+};
+const shortcuts = require('../src/utils/shortcuts');
+globalThis.DiscussantShortcuts = shortcuts;
+
+test('C3: reconnect-failed stops capture and the timer and returns to the start page with the reason', async () => {
+    const { CheatingDaddyApp } = await load('app/CheatingDaddyApp.js');
+    const calls = [];
+    globalThis.cheatingDaddy = { stopCapture: () => calls.push('stopCapture') };
+    const app = instance(CheatingDaddyApp, { currentView: 'assistant', sessionActive: true, _stopTimer: () => calls.push('stopTimer') });
+    app.handleReconnectFailed({ message: 'Lost the Vertex AI Live connection' });
+    assert.deepEqual(calls, ['stopCapture', 'stopTimer']);
+    assert.equal(app.sessionActive, false);
+    assert.equal(app.currentView, 'main');
+    assert.equal(app._startError, 'Lost the Vertex AI Live connection');
+});
+
+test('B2/gate: discardLastResponse removes a card that turned out to be a silence signal', async () => {
+    const { CheatingDaddyApp } = await load('app/CheatingDaddyApp.js');
+    const app = instance(CheatingDaddyApp, { responses: ['kept', '(No resp'], currentResponseIndex: 1 });
+    app.discardLastResponse();
+    assert.deepEqual(app.responses, ['kept']);
+    assert.equal(app.currentResponseIndex, 0);
+    app.discardLastResponse();
+    app.discardLastResponse();
+    assert.deepEqual(app.responses, []);
+    assert.equal(app.currentResponseIndex, -1);
+    const reading = instance(CheatingDaddyApp, { responses: ['a', 'b', 'c'], currentResponseIndex: 0 });
+    reading.discardLastResponse();
+    assert.equal(reading.currentResponseIndex, 0, 'a user reading an older answer stays there');
+});
+
+function startApp(CheatingDaddyApp, { invoke, startCapture }) {
+    const statuses = [];
+    globalThis.electronAPI = { invoke };
+    globalThis.cheatingDaddy = { startCapture };
+    const app = instance(CheatingDaddyApp, {
+        selectedProfile: 'discussant',
+        selectedLanguage: 'en-US',
+        selectedScreenshotInterval: '5',
+        selectedImageQuality: 'medium',
+        currentView: 'main',
+        responses: [],
+        setStatus: t => statuses.push(t),
+        _startTimer() {},
+    });
+    return { app, statuses };
+}
+
+test('C1: a failed audio capture closes the session and keeps the start page with the error', async () => {
+    const { CheatingDaddyApp } = await load('app/CheatingDaddyApp.js');
+    const invoked = [];
+    const { app } = startApp(CheatingDaddyApp, {
+        invoke: async ch => (invoked.push(ch), { success: true }),
+        startCapture: async () => ({ success: false, error: 'No system audio was shared' }),
+    });
+    await app._start();
+    assert.deepEqual(invoked, ['initialize-vertex', 'close-session']);
+    assert.equal(app.currentView, 'main');
+    assert.equal(app._startError, 'No system audio was shared');
+    assert.notEqual(app.sessionActive, true);
+});
+
+test('C1: a successful start waits for capture before entering the assistant view and surfaces warnings', async () => {
+    const { CheatingDaddyApp } = await load('app/CheatingDaddyApp.js');
+    const capture = deferred();
+    const { app, statuses } = startApp(CheatingDaddyApp, { invoke: async () => ({ success: true }), startCapture: () => capture.promise });
+    const run = app._start();
+    await new Promise(r => setTimeout(r, 10));
+    assert.equal(app.currentView, 'main', 'not live while the share picker is open');
+    capture.resolve({ success: true, warning: 'Microphone unavailable; only the other party is being transcribed' });
+    await run;
+    assert.equal(app.currentView, 'assistant');
+    assert.equal(app.sessionActive, true);
+    assert.equal(statuses.at(-1), 'Microphone unavailable; only the other party is being transcribed');
+});
+
+test('C8: starting waits for notes that are still being saved', async () => {
+    const { CheatingDaddyApp } = await load('app/CheatingDaddyApp.js');
+    const { PrepMaterialsPanel } = await load('views/PrepMaterialsPanel.js');
+    const save = deferred();
+    const order = [];
+    globalThis.electronAPI = {
+        invoke: async ch => {
+            if (ch === 'prep:set-notes') {
+                order.push('save-started');
+                await save.promise;
+                order.push('save-done');
+                return { success: true, data: { notes: 'typed', files: [], autoPrep: [], totalChars: 5 } };
+            }
+            order.push(ch);
+            return { success: true };
+        },
+    };
+    globalThis.cheatingDaddy = { startCapture: async () => ({ success: true }) };
+    const panel = new PrepMaterialsPanel();
+    panel.requestUpdate = () => {};
+    window.addEventListener('discussant:flush-prep', panel._onFlushRequest); // what connectedCallback registers
+    panel._onNotesInput({ target: { value: 'typed' } }); // 600 ms debounce pending, the textarea never blurred
+    const app = instance(CheatingDaddyApp, { selectedProfile: 'discussant', setStatus() {}, _startTimer() {}, responses: [] });
+    const run = app._start();
+    await new Promise(r => setTimeout(r, 10));
+    assert.deepEqual(order, ['save-started'], 'initialize-vertex has not been called yet');
+    save.resolve();
+    await run;
+    assert.deepEqual(order.slice(0, 3), ['save-started', 'save-done', 'initialize-vertex']);
+    window.removeEventListener('discussant:flush-prep', panel._onFlushRequest);
+});
+
+test('A6: a stale list refresh cannot overwrite notes typed meanwhile or still saving', async () => {
+    const { PrepMaterialsPanel } = await load('views/PrepMaterialsPanel.js');
+    const refresh = deferred();
+    const save = deferred();
+    globalThis.electronAPI = {
+        invoke: async ch => {
+            if (ch === 'prep:list-auto-prep') return refresh.promise;
+            if (ch === 'prep:set-notes') return save.promise;
+            return { success: true, data: {} };
+        },
+    };
+    const panel = new PrepMaterialsPanel();
+    panel.requestUpdate = () => {};
+    const listing = panel._call('prep:list-auto-prep');
+    panel._onNotesInput({ target: { value: 'typed after the refresh started' } });
+    refresh.resolve({ success: true, data: { notes: 'older copy', files: [], autoPrep: [], totalChars: 0 } });
+    await listing;
+    assert.equal(panel._notes, 'typed after the refresh started');
+
+    // the notes timer fired and the save is still in flight when another stale state arrives
+    const saving = panel._flushNotes();
+    panel._applyState({ notes: 'older copy', files: [], autoPrep: [] });
+    assert.equal(panel._notes, 'typed after the refresh started');
+    save.resolve({ success: true, data: { notes: 'typed after the refresh started', files: [], autoPrep: [], totalChars: 1 } });
+    await saving;
+    panel._applyState({ notes: 'server copy', files: [], autoPrep: [] });
+    assert.equal(panel._notes, 'server copy', 'once nothing is pending the saved copy is applied again');
+});
+
+test('C7: Analyze Screen always settles, also when no response card is ever added', async () => {
+    const { AssistantView } = await load('views/AssistantView.js');
+    const view = instance(AssistantView, { isAnalyzing: false, responses: [] });
+    const gate = deferred();
+    window.captureManualScreenshot = () => gate.promise;
+    const run = view.handleScreenAnswer();
+    assert.equal(view.isAnalyzing, true);
+    await view.handleScreenAnswer(); // a second click while busy is ignored
+    gate.resolve();
+    await run;
+    assert.equal(view.isAnalyzing, false);
+
+    window.captureManualScreenshot = async () => {
+        throw new Error('boom');
+    };
+    const origError = console.error;
+    console.error = () => {};
+    await view.handleScreenAnswer();
+    console.error = origError;
+    assert.equal(view.isAnalyzing, false);
+});
+
+test('A7: a failed export clears its status after a while', async t => {
+    const { HistoryView } = await load('views/HistoryView.js');
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    globalThis.cheatingDaddy = { storage: { exportSessionMarkdown: async () => ({ success: false, error: 'disk full' }) } };
+    const view = instance(HistoryView, { selectedSessionId: '123', exportStatus: '' });
+    const origError = console.error;
+    console.error = () => {};
+    await view.exportSessionMarkdown();
+    console.error = origError;
+    assert.equal(view.exportStatus, 'Export failed');
+    t.mock.timers.tick(3000);
+    assert.equal(view.exportStatus, '');
+});
+
+test('A1: the key recorder ignores bare keys and lets Escape/Tab leave without recording', async () => {
+    const { CustomizeView } = await load('views/CustomizeView.js');
+    const changes = [];
+    const view = instance(CustomizeView, { keybinds: { toggleVisibility: 'Ctrl+\\' }, handleKeybindChange: (a, v) => changes.push([a, v]) });
+    const field = { dataset: { action: 'toggleVisibility' }, value: 'Ctrl+\\', blurred: 0, blur() { this.blurred++; } };
+    const press = (key, mods = {}, code = '') => view.handleKeybindInput({ key, code, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...mods, preventDefault() {}, target: field });
+
+    press('a', {}, 'KeyA');
+    press('Shift', { shiftKey: true });
+    assert.deepEqual(changes, []);
+    assert.equal(field.blurred, 0, 'the field keeps waiting for a real combination');
+
+    press('Tab', {}, 'Tab');
+    press('Escape', {}, 'Escape');
+    assert.deepEqual(changes, []);
+    assert.equal(field.blurred, 2);
+    assert.equal(field.value, 'Ctrl+\\', 'the previous bind stays');
+
+    press('k', { ctrlKey: true }, 'KeyK');
+    assert.deepEqual(changes, [['toggleVisibility', 'Ctrl+K']]);
+    assert.equal(field.value, 'Ctrl+K');
+});
+
+test('A1/D2: stored invalid keybinds fall back to defaults; a non-numeric font size becomes 20', async () => {
+    const { CustomizeView } = await load('views/CustomizeView.js');
+    const defaults = { toggleVisibility: 'Ctrl+\\', nextStep: 'Ctrl+Enter' };
+    globalThis.cheatingDaddy = {
+        storage: {
+            getPreferences: async () => ({ fontSize: 'medium' }),
+            getKeybinds: async () => ({ toggleVisibility: 'Escape', nextStep: 'A' }),
+        },
+    };
+    const view = instance(CustomizeView, { keybinds: {}, getDefaultKeybinds: () => defaults, updateFontSize() {} });
+    await view._loadFromStorage();
+    assert.deepEqual(view.keybinds, defaults);
+    assert.equal(view.fontSize, 20, 'not "mediumpx"');
+});
+
+test('static UI wiring: finite spinner, notes limit, preload channel, scripts loaded before the modules', () => {
+    const fs = require('node:fs');
+    const src = rel => fs.readFileSync(path.join(__dirname, '..', 'src', rel), 'utf8');
+    const spinner = src('components/views/MainView.js').match(/animation: start-spin 0\.7s linear (\w+);/);
+    assert.ok(spinner && /^\d+$/.test(spinner[1]) && Number(spinner[1]) >= 600, 'a large finite iteration count');
+    assert.match(src('components/views/PrepMaterialsPanel.js'), /<textarea[^>]*\n\s+maxlength="20000"/);
+    assert.match(src('preload.js'), /'discard-response'/);
+    const html = src('index.html');
+    for (const script of ['utils/mathMarkdown.js', 'utils/shortcuts.js']) {
+        assert.ok(html.indexOf(`src="${script}"`) > -1 && html.indexOf(`src="${script}"`) < html.indexOf('components/app/CheatingDaddyApp.js'), script);
+    }
+});
+
+test('D2: the saved answer font size is applied when the theme loads, before Settings is ever opened', () => {
+    const fs = require('node:fs');
+    const renderer = fs.readFileSync(path.join(__dirname, '..', 'src', 'utils', 'renderer.js'), 'utf8');
+    assert.match(renderer, /--response-font-size/);
+    assert.equal(require('../src/storage').getPreferences().fontSize, 20);
+});

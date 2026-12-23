@@ -382,8 +382,9 @@ export class CheatingDaddyApp extends LitElement {
             this._unsubscribers = [
                 api.on('new-response', (_, response) => this.addNewResponse(response)),
                 api.on('update-response', (_, response) => this.updateCurrentResponse(response)),
+                api.on('discard-response', () => this.discardLastResponse()),
                 api.on('update-status', (_, status) => this.setStatus(status)),
-                api.on('reconnect-failed', (_, data) => this.addNewResponse(data.message)),
+                api.on('reconnect-failed', (_, data) => this.handleReconnectFailed(data)),
             ];
         }
     }
@@ -441,6 +442,25 @@ export class CheatingDaddyApp extends LitElement {
         this.requestUpdate();
     }
 
+    // The silence gate showed text that turned out to be a [NO_RESPONSE] signal: remove its card again.
+    discardLastResponse() {
+        if (!this.responses.length) return;
+        const wasOnLatest = this.currentResponseIndex === this.responses.length - 1;
+        this.responses = this.responses.slice(0, -1);
+        if (wasOnLatest || this.currentResponseIndex >= this.responses.length) this.currentResponseIndex = this.responses.length - 1;
+        this.requestUpdate();
+    }
+
+    // The main process has given up and closed the session: stop capture and the timer and go back to the start page.
+    handleReconnectFailed(data) {
+        cheatingDaddy.stopCapture();
+        this.sessionActive = false;
+        this._stopTimer();
+        this._startError = (data && data.message) || 'The Vertex AI connection was lost';
+        this.currentView = 'main';
+        this.requestUpdate();
+    }
+
     updateCurrentResponse(response) {
         if (this.responses.length > 0) {
             this.responses = [...this.responses.slice(0, -1), response];
@@ -483,8 +503,16 @@ export class CheatingDaddyApp extends LitElement {
         }
     }
 
+    // Notes typed in the prep panel save on a debounce; Cmd+Enter never blurs the textarea, so wait for the save.
+    async _flushPrepNotes() {
+        const pending = [];
+        window.dispatchEvent(new CustomEvent('discussant:flush-prep', { detail: { pending } }));
+        await Promise.all(pending);
+    }
+
     async _start() {
         this._startError = '';
+        await this._flushPrepNotes();
         // Contract with the Vertex backend (src/utils/gemini.js): main process reads vertex* prefs itself.
         const result = await window.electronAPI.invoke('initialize-vertex', this.selectedProfile, this.selectedLanguage).catch(err => {
             console.error('Vertex init failed:', err);
@@ -497,9 +525,18 @@ export class CheatingDaddyApp extends LitElement {
             this.requestUpdate();
             return;
         }
-        this.setStatus('Live');
 
-        cheatingDaddy.startCapture(this.selectedScreenshotInterval, this.selectedImageQuality);
+        const capture = await cheatingDaddy.startCapture(this.selectedScreenshotInterval, this.selectedImageQuality);
+        if (!capture || !capture.success) {
+            // No audio means a billed session that hears nothing: end it and stay on the start page.
+            await window.electronAPI.invoke('close-session').catch(() => {});
+            if (capture && capture.cancelled) return;
+            this._startError = (capture && capture.error) || 'Audio capture could not start';
+            this.setStatus(this._startError);
+            this.requestUpdate();
+            return;
+        }
+        this.setStatus(result.warning || capture.warning || 'Live');
         this.responses = [];
         this.currentResponseIndex = -1;
         this.startTime = Date.now();

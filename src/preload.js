@@ -50,6 +50,7 @@ const INVOKE_CHANNELS = new Set([
 const SEND_CHANNELS = new Set(['update-keybinds', 'log-message']);
 
 const RECEIVE_CHANNELS = new Set([
+    'discard-response',
     'discussion-memory-update',
     'handle-shortcut',
     'navigate-next-response',

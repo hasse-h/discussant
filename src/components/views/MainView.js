@@ -151,7 +151,7 @@ export class MainView extends LitElement {
             border-right-color: transparent;
             border-radius: 50%;
             display: inline-block;
-            animation: start-spin 0.7s linear 60;
+            animation: start-spin 0.7s linear 1000;
             flex-shrink: 0;
         }
 

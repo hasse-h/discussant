@@ -5,8 +5,9 @@ if (require('electron-squirrel-startup')) {
 const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron');
 const fs = require('fs');
 const path = require('path');
-const { createWindow, updateKeybinds, unregisterGlobalShortcuts } = require('./utils/window');
-const { setupGeminiIpcHandlers, stopMacOSAudioCapture, sendToRenderer } = require('./utils/gemini');
+const { createWindow, updateKeybinds, unregisterGlobalShortcuts, showWindow } = require('./utils/window');
+const { setupGeminiIpcHandlers, stopMacOSAudioCapture, closeVertexSessions, sendToRenderer } = require('./utils/gemini');
+const { setupSingleInstance, registerAppLifecycle } = require('./utils/appLifecycle');
 const storage = require('./storage');
 const { registerPrepIpcHandlers } = require('./utils/prepMaterials');
 
@@ -20,7 +21,15 @@ function createMainWindow() {
     return mainWindow;
 }
 
+// Two instances would share one config dir and kill each other's SystemAudioDump capture process.
+const isPrimaryInstance = setupSingleInstance(app, () => {
+    if (!app.isReady()) return; // the primary is still starting; its window is about to appear
+    if (BrowserWindow.getAllWindows().length === 0) createMainWindow(); // macOS keeps the app alive without a window
+    else showWindow(mainWindow);
+});
+
 app.whenReady().then(async () => {
+    if (!isPrimaryInstance) return;
     // Initialize storage (checks version, resets if needed)
     storage.initializeStorage();
 
@@ -37,25 +46,13 @@ app.whenReady().then(async () => {
     setupGeneralIpcHandlers();
 });
 
-app.on('window-all-closed', () => {
-    stopMacOSAudioCapture();
-    if (process.platform !== 'darwin') {
-        app.quit();
-    }
-});
-
-app.on('before-quit', () => {
-    stopMacOSAudioCapture();
-});
-
-app.on('will-quit', () => {
-    unregisterGlobalShortcuts();
-});
-
-app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-        createMainWindow();
-    }
+registerAppLifecycle(app, {
+    createMainWindow,
+    hasWindows: () => BrowserWindow.getAllWindows().length > 0,
+    showExistingWindow: () => showWindow(mainWindow),
+    stopAudio: stopMacOSAudioCapture,
+    closeSessions: closeVertexSessions,
+    unregisterShortcuts: unregisterGlobalShortcuts,
 });
 
 function setupStorageIpcHandlers() {
@@ -216,7 +213,8 @@ function setupStorageIpcHandlers() {
             if (!session) return { success: false, error: 'Session not found' };
             const markdown = storage.formatSessionMarkdown(session);
             const defaultName = path.basename(storage.getSessionMarkdownPath(sessionId, session.createdAt));
-            const result = await dialog.showSaveDialog(mainWindow || undefined, {
+            const parent = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+            const result = await dialog.showSaveDialog(...(parent && !parent.isDestroyed() ? [parent] : []), {
                 title: 'Export session as Markdown',
                 defaultPath: defaultName,
                 filters: [

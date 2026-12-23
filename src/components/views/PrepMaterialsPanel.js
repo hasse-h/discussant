@@ -274,27 +274,38 @@ export class PrepMaterialsPanel extends LitElement {
         this._busy = false;
         this._error = '';
         this._notesTimer = null;
+        this._notesSaving = null;
+        this._notesVersion = 0;
         this._errorTimer = null;
+        // Start (button or Cmd+Enter) asks every panel to finish saving the notes before the prompt is built.
+        this._onFlushRequest = e => {
+            const save = this._pendingNotesSave();
+            if (save && Array.isArray(e.detail?.pending)) e.detail.pending.push(save);
+        };
     }
 
     connectedCallback() {
         super.connectedCallback();
         this._call('prep:get-state');
         window.addEventListener('focus', this._onWindowFocus);
+        window.addEventListener('discussant:flush-prep', this._onFlushRequest);
     }
 
     disconnectedCallback() {
         super.disconnectedCallback();
         window.removeEventListener('focus', this._onWindowFocus);
+        window.removeEventListener('discussant:flush-prep', this._onFlushRequest);
         if (this._notesTimer) this._flushNotes();
         clearTimeout(this._errorTimer);
     }
 
     async _call(channel, ...args) {
+        const notesVersion = this._notesVersion;
         try {
             const res = await ipc().invoke(channel, ...args);
             if (!res?.success) throw new Error(res?.error || 'Unknown error');
-            this._applyState(res.data);
+            // The user typed while this request was in flight: its copy of the notes is already stale.
+            this._applyState(res.data, { keepNotes: notesVersion !== this._notesVersion });
             return res.data;
         } catch (err) {
             this._showError(err.message);
@@ -307,7 +318,7 @@ export class PrepMaterialsPanel extends LitElement {
         this._autoPrep = state.autoPrep || [];
         this._totalChars = state.totalChars || 0;
         // Don't clobber what the user is typing with a slightly older saved copy
-        if (!keepNotes && !this._notesTimer) this._notes = state.notes || '';
+        if (!keepNotes && !this._notesTimer && !this._notesSaving) this._notes = state.notes || '';
         if (state.errors?.length) this._showError(state.errors.map(e => `${e.name}: ${e.error}`).join('\n'));
     }
 
@@ -362,20 +373,33 @@ export class PrepMaterialsPanel extends LitElement {
 
     _onNotesInput(e) {
         this._notes = e.target.value;
+        this._notesVersion++;
         clearTimeout(this._notesTimer);
         this._notesTimer = setTimeout(() => this._flushNotes(), NOTES_SAVE_DELAY_MS);
     }
 
-    async _flushNotes() {
+    _flushNotes() {
         clearTimeout(this._notesTimer);
         this._notesTimer = null;
-        try {
-            const res = await ipc().invoke('prep:set-notes', this._notes);
-            if (!res?.success) throw new Error(res?.error || 'Could not save notes');
-            this._applyState(res.data, { keepNotes: true });
-        } catch (err) {
-            this._showError(err.message);
-        }
+        const save = (async () => {
+            try {
+                const res = await ipc().invoke('prep:set-notes', this._notes);
+                if (!res?.success) throw new Error(res?.error || 'Could not save notes');
+                this._applyState(res.data, { keepNotes: true });
+            } catch (err) {
+                this._showError(err.message);
+            }
+        })();
+        this._notesSaving = save;
+        save.finally(() => {
+            if (this._notesSaving === save) this._notesSaving = null;
+        });
+        return save;
+    }
+
+    // A save that is scheduled or still in flight; null when the stored notes are current.
+    _pendingNotesSave() {
+        return this._notesTimer ? this._flushNotes() : this._notesSaving;
     }
 
     _onDragOver(e) {
@@ -492,6 +516,7 @@ export class PrepMaterialsPanel extends LitElement {
 
                 <textarea
                     aria-label="Pre-meeting notes"
+                    maxlength="20000"
                     placeholder="Meeting brief, talking points, key facts..."
                     .value=${this._notes}
                     @input=${this._onNotesInput}

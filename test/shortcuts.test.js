@@ -116,3 +116,88 @@ test('updateKeybinds registers global toggleVisibility shortcut and unregisters 
     unregisterGlobalShortcuts(mockGlobalShortcut);
     assert.equal(unregisteredAll, 1);
 });
+
+// ---- A1: modifier-less and reserved keys ----
+
+const { isUsableAccelerator, sanitizeKeybinds, acceleratorFromKeyEvent } = require('../src/utils/shortcuts');
+const { registerGlobalToggleShortcut, showWindow } = require('../src/utils/window');
+
+test('A1: accelerators need Ctrl/Cmd/Alt and may not use Escape or Tab', () => {
+    for (const ok of ['Cmd+\\', 'Ctrl+Enter', 'Alt+H', 'Cmd+Shift+Up', 'CmdOrCtrl+K']) assert.ok(isUsableAccelerator(ok, 'darwin'), ok);
+    for (const bad of ['Tab', 'Escape', 'A', 'Space', 'Shift+A', 'Shift+Tab', 'Cmd+Escape', 'Ctrl+Tab', 'F5', '', null]) assert.ok(!isUsableAccelerator(bad, 'darwin'), String(bad));
+});
+
+test('A1: a modifier-less bind never matches, so it cannot swallow typing', () => {
+    assert.equal(findShortcutAction(key('a'), { nextStep: 'A' }, 'linux'), null);
+    assert.equal(findShortcutAction(key('Tab'), { toggleVisibility: 'Tab' }, 'linux'), null);
+    assert.equal(findShortcutAction(key('A', { shift: true }, 'KeyA'), { nextStep: 'Shift+A' }, 'linux'), null);
+});
+
+test('A1: invalid stored binds fall back to the defaults, valid ones are kept', () => {
+    const defaults = { toggleVisibility: 'Ctrl+\\', nextStep: 'Ctrl+Enter', scrollUp: 'Ctrl+Shift+Up' };
+    const out = sanitizeKeybinds({ toggleVisibility: 'Escape', nextStep: 'A', scrollUp: 'Alt+J', bogus: 'Ctrl+X' }, defaults, 'linux');
+    assert.deepEqual(out, { toggleVisibility: 'Ctrl+\\', nextStep: 'Ctrl+Enter', scrollUp: 'Alt+J' });
+    assert.deepEqual(sanitizeKeybinds(null, defaults, 'linux'), defaults);
+});
+
+test('A1: updateKeybinds never registers a bare key as a global shortcut', () => {
+    const registered = [];
+    const api = { register: accel => (registered.push(accel), true), unregister() {}, unregisterAll() {} };
+    for (const bad of ['Escape', 'Tab', 'A', 'Shift+A']) {
+        registered.length = 0;
+        const binds = updateKeybinds({ toggleVisibility: bad }, { globalShortcut: api });
+        assert.equal(binds.toggleVisibility, getDefaultKeybinds().toggleVisibility, bad);
+        assert.deepEqual(registered, [getDefaultKeybinds().toggleVisibility], bad);
+    }
+    assert.equal(registerGlobalToggleShortcut('Escape', null, api), false);
+    unregisterGlobalShortcuts(api);
+});
+
+test('A1: the key recorder ignores bare keys, cancels on Escape/Tab and records Ctrl/Cmd/Alt combos', () => {
+    const ev = (k, mods = {}, code = '') => ({ key: k, code, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...mods });
+    assert.deepEqual(acceleratorFromKeyEvent(ev('a', {}, 'KeyA')), { ignore: true });
+    assert.deepEqual(acceleratorFromKeyEvent(ev('A', { shiftKey: true }, 'KeyA')), { ignore: true });
+    assert.deepEqual(acceleratorFromKeyEvent(ev('Control', { ctrlKey: true })), { ignore: true });
+    assert.deepEqual(acceleratorFromKeyEvent(ev('Tab', {}, 'Tab')), { cancel: true });
+    assert.deepEqual(acceleratorFromKeyEvent(ev('Escape', { ctrlKey: true }, 'Escape')), { cancel: true });
+    assert.deepEqual(acceleratorFromKeyEvent(ev('\\', { metaKey: true }, 'Backslash')), { accelerator: 'Cmd+\\' });
+    assert.deepEqual(acceleratorFromKeyEvent(ev('ArrowUp', { ctrlKey: true, shiftKey: true }, 'ArrowUp')), { accelerator: 'Ctrl+Shift+Up' });
+    assert.deepEqual(acceleratorFromKeyEvent(ev('´', { altKey: true }, 'KeyE')), { accelerator: 'Alt+E' });
+    for (const e of [ev('Enter', { ctrlKey: true }, 'Enter'), ev('h', { altKey: true }, 'KeyH')]) {
+        assert.ok(isUsableAccelerator(acceleratorFromKeyEvent(e).accelerator, 'linux'));
+    }
+});
+
+// ---- A2: a hidden window must stay recoverable ----
+
+function fakeWindow(state = {}) {
+    const w = { visible: true, minimized: false, focused: false, destroyed: false, calls: [], ...state };
+    return Object.assign(w, {
+        isDestroyed: () => w.destroyed,
+        isVisible: () => w.visible,
+        isMinimized: () => w.minimized,
+        hide: () => ((w.visible = false), w.calls.push('hide')),
+        minimize: () => ((w.minimized = true), w.calls.push('minimize')),
+        show: () => ((w.visible = true), w.calls.push('show')),
+        restore: () => ((w.minimized = false), w.calls.push('restore')),
+        focus: () => ((w.focused = true), w.calls.push('focus')),
+    });
+}
+
+test('A2: without a registered global shortcut the toggle minimizes instead of hiding', () => {
+    const w = fakeWindow();
+    assert.equal(toggleWindowVisibility(w, { recoverable: false }), 'minimized');
+    assert.deepEqual(w.calls, ['minimize']);
+    assert.equal(toggleWindowVisibility(w, { recoverable: false }), 'shown');
+    assert.equal(w.minimized, false);
+    const h = fakeWindow();
+    assert.equal(toggleWindowVisibility(h), 'hidden');
+});
+
+test('A2: showWindow brings a hidden, minimized window back and ignores destroyed ones', () => {
+    const w = fakeWindow({ visible: false, minimized: true });
+    assert.equal(showWindow(w), true);
+    assert.deepEqual(w.calls, ['restore', 'show', 'focus']);
+    assert.equal(showWindow(fakeWindow({ destroyed: true })), false);
+    assert.equal(showWindow(null), false);
+});

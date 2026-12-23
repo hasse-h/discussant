@@ -139,24 +139,46 @@ ipc.on('update-status', (event, status) => {
     cheatingDaddy.setStatus(status);
 });
 
+const AUDIO_MODES = ['speaker_only', 'mic_only', 'both'];
+const MIC_UNAVAILABLE_WARNING = 'Microphone unavailable; only the other party is being transcribed';
+
+// stopCapture() bumps this; a startCapture() still waiting on a picker or permission prompt then releases what it
+// gets instead of leaving the mic or loopback stream running with nobody to stop it.
+let captureGeneration = 0;
+const stopTracks = stream => stream && stream.getTracks().forEach(track => track.stop());
+
 // Audio only: honours audioMode and never asks for screen recording. On any failure everything started so far
-// (including SystemAudioDump) is stopped again.
+// (including SystemAudioDump) is stopped again. Resolves { success, error?, warning?, cancelled? }.
 async function startCapture(screenshotIntervalSeconds = 5, imageQuality = 'medium') {
     currentImageQuality = imageQuality;
+    const generation = ++captureGeneration;
+    const cancelled = () => generation !== captureGeneration;
+    const cancelledResult = { success: false, cancelled: true, error: 'Audio capture was cancelled' };
     await loadPreferencesCache();
-    const audioMode = preferencesCache.audioMode || 'speaker_only';
+    if (cancelled()) return cancelledResult;
+    const audioMode = AUDIO_MODES.includes(preferencesCache.audioMode) ? preferencesCache.audioMode : 'speaker_only';
+    let warning = null;
 
     try {
         if (audioMode !== 'mic_only') {
             if (isMacOS) {
                 const audioResult = await ipc.invoke('start-macos-audio');
+                if (cancelled()) {
+                    if (audioResult.success) ipc.invoke('stop-macos-audio').catch(() => {});
+                    return cancelledResult;
+                }
                 if (!audioResult.success) throw new Error('System audio capture failed: ' + audioResult.error);
             } else {
                 // Windows loopback / Linux: Chromium only offers system audio through getDisplayMedia.
-                mediaStream = await navigator.mediaDevices.getDisplayMedia({
+                const stream = await navigator.mediaDevices.getDisplayMedia({
                     video: { frameRate: 1, width: { ideal: 1920 }, height: { ideal: 1080 } },
                     audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
                 });
+                if (cancelled()) {
+                    stopTracks(stream);
+                    return cancelledResult;
+                }
+                mediaStream = stream;
                 if (!mediaStream.getAudioTracks().length) throw new Error('No system audio was shared');
                 captures.push(streamPcmToMain(mediaStream, 'send-audio-content'));
             }
@@ -168,14 +190,20 @@ async function startCapture(screenshotIntervalSeconds = 5, imageQuality = 'mediu
                     audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
                     video: false,
                 });
+                if (cancelled()) {
+                    stopTracks(micStream);
+                    return cancelledResult;
+                }
                 captures.push(streamPcmToMain(micStream, 'send-mic-audio-content'));
             } catch (micError) {
                 if (audioMode === 'mic_only') throw new Error('Microphone access failed: ' + micError.message);
                 console.warn('Microphone unavailable; continuing with system audio only:', micError);
+                warning = MIC_UNAVAILABLE_WARNING;
             }
         }
-        return { success: true };
+        return warning ? { success: true, warning } : { success: true };
     } catch (err) {
+        if (cancelled()) return cancelledResult;
         console.error('Error starting capture:', err);
         stopCapture();
         cheatingDaddy.setStatus('Audio capture error: ' + err.message);
@@ -294,49 +322,48 @@ async function captureManualScreenshot(imageQuality = null) {
             qualityValue = 0.6;
     }
 
-    offscreenCanvas.toBlob(
-        async blob => {
-            if (!blob) {
-                console.error('Failed to create blob from canvas');
-                return;
-            }
+    const blob = await new Promise(resolve => offscreenCanvas.toBlob(resolve, 'image/jpeg', qualityValue));
+    if (!blob) {
+        console.error('Failed to create blob from canvas');
+        return;
+    }
+    const base64data = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(String(reader.result || '').split(',')[1]);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+    });
+    if (!base64data || base64data.length < 100) {
+        console.error('Invalid base64 data generated');
+        return;
+    }
 
-            const reader = new FileReader();
-            reader.onloadend = async () => {
-                const base64data = reader.result.split(',')[1];
+    console.log(`Sending image: ${destW}x${destH}, ~${Math.round(base64data.length / 1024)}KB`);
 
-                if (!base64data || base64data.length < 100) {
-                    console.error('Invalid base64 data generated');
-                    return;
-                }
-
-                console.log(`Sending image: ${destW}x${destH}, ~${Math.round(base64data.length / 1024)}KB`);
-
-                // Send image with prompt to HTTP API (response streams via IPC events)
-                const result = await ipc.invoke('send-image-content', {
-                    data: base64data,
-                    prompt: MANUAL_SCREENSHOT_PROMPT,
-                });
-
-                if (result.success) {
-                    console.log(`Image response completed from ${result.model}`);
-                    // Response already displayed via streaming events (new-response/update-response)
-                } else {
-                    console.error('Failed to get image response:', result.error);
-                    cheatingDaddy.addNewResponse(`Error: ${result.error}`);
-                }
-            };
-            reader.readAsDataURL(blob);
-        },
-        'image/jpeg',
-        qualityValue
-    );
+    // Send image with prompt to HTTP API (response streams via IPC events)
+    try {
+        const result = await ipc.invoke('send-image-content', {
+            data: base64data,
+            prompt: MANUAL_SCREENSHOT_PROMPT,
+        });
+        if (result.success) {
+            console.log(`Image response completed from ${result.model}`);
+            // Response already displayed via streaming events (new-response/update-response)
+        } else {
+            console.error('Failed to get image response:', result.error);
+            cheatingDaddy.addNewResponse(`Error: ${result.error}`);
+        }
+    } catch (err) {
+        console.error('Failed to get image response:', err);
+        cheatingDaddy.addNewResponse(`Error: ${err.message}`);
+    }
 }
 
 // Expose functions to global scope for external access
 window.captureManualScreenshot = captureManualScreenshot;
 
 function stopCapture() {
+    captureGeneration++;
     for (const { ctx, processor, stream } of captures) {
         processor.onaudioprocess = null;
         processor.disconnect();
@@ -437,8 +464,9 @@ function handleShortcut(shortcutKey) {
     if (shortcutKey === 'ctrl+enter' || shortcutKey === 'cmd+enter') {
         if (currentView === 'main') {
             cheatingDaddy.element().handleStart();
-        } else {
-            captureManualScreenshot();
+        } else if (currentView === 'assistant') {
+            // Settings, History, Help... have no session to analyze a screenshot for.
+            captureManualScreenshot().catch(err => console.error('Screenshot failed:', err));
         }
     }
 }
@@ -711,6 +739,9 @@ const theme = {
             const prefs = await storage.getPreferences();
             const themeName = prefs.theme || 'dark';
             this.apply(themeName);
+            // Answers use this size from the first session on, not only after the Settings page was opened once.
+            const fontSize = Number(prefs.fontSize);
+            if (Number.isFinite(fontSize) && fontSize > 0) document.documentElement.style.setProperty('--response-font-size', `${fontSize}px`);
             return themeName;
         } catch (err) {
             this.apply('dark');

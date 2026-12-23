@@ -547,46 +547,15 @@ export class HistoryView extends LitElement {
         return div.innerHTML;
     }
 
-    renderMathTokens(content) {
-        const text = String(content ?? '');
-        if (typeof window === 'undefined' || !window.katex) return { text, blocks: [] };
-        const blocks = [];
-        const stash = (expr, displayMode) => {
-            const idx = blocks.length;
-            try {
-                blocks.push(window.katex.renderToString(expr.trim(), { displayMode, throwOnError: false, output: 'html' }));
-            } catch {
-                blocks.push(this.escapeHtml(expr));
-            }
-            return `DISCUSSANTMATHPLACEHOLDER${idx}END`;
-        };
-        const codeStash = [];
-        let out = text.replace(/(```[\s\S]*?```|`[^`\n]+`)/g, m => {
-            const idx = codeStash.length;
-            codeStash.push(m);
-            return `DISCUSSANTCODEPLACEHOLDER${idx}END`;
-        });
-        out = out.replace(/\$\$([\s\S]+?)\$\$/g, (_, e) => stash(e, true));
-        out = out.replace(/\\\[([\s\S]+?)\\\]/g, (_, e) => stash(e, true));
-        out = out.replace(/\\\(([\s\S]+?)\\\)/g, (_, e) => stash(e, false));
-        out = out.replace(/(^|[^\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g, (m, pre, expr) => {
-            if (/^[\d,]+(?:\.\d+)?[kKmMbB]?$/.test(expr.trim())) return m;
-            return pre + stash(expr, false);
-        });
-        out = out.replace(/DISCUSSANTCODEPLACEHOLDER(\d+)END/g, (_, i) => codeStash[Number(i)]);
-        return { text: out, blocks };
-    }
-
     renderMarkdown(content) {
-        if (typeof window !== 'undefined' && window.marked && window.DOMPurify) {
+        const md = window.DiscussantMarkdown;
+        if (window.marked && window.DOMPurify && md) {
             try {
-                window.marked.setOptions({ breaks: true, gfm: true });
-                const { text, blocks } = this.renderMathTokens(content);
-                let rendered = window.DOMPurify.sanitize(window.marked.parse(text));
-                if (blocks.length) {
-                    rendered = rendered.replace(/DISCUSSANTMATHPLACEHOLDER(\d+)END/g, (_, i) => blocks[Number(i)] || '');
-                }
-                return rendered;
+                return md.renderMarkdownWithMath(content, {
+                    marked: window.marked,
+                    sanitize: html => window.DOMPurify.sanitize(html),
+                    katex: window.katex,
+                });
             } catch (error) {
                 console.warn('Error parsing history markdown:', error);
             }
@@ -621,6 +590,10 @@ export class HistoryView extends LitElement {
         } catch (error) {
             console.error('Export failed:', error);
             this.exportStatus = 'Export failed';
+            clearTimeout(this._exportTimer);
+            this._exportTimer = setTimeout(() => {
+                this.exportStatus = '';
+            }, 3000);
         }
     }
 

@@ -88,7 +88,11 @@ function escapeContent(text) {
 
 function truncate(text, max) {
     if (text.length <= max) return { text, truncated: false };
-    return { text: `${text.slice(0, max)}\n[... truncated: showing ${max} of ${text.length} characters]`, truncated: true };
+    // Never cut between the two halves of a surrogate pair: a lone surrogate is invalid in the JSON request body.
+    let cut = max;
+    const last = text.charCodeAt(cut - 1);
+    if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+    return { text: `${text.slice(0, cut)}\n[... truncated: showing ${cut} of ${text.length} characters]`, truncated: true };
 }
 
 function stripHtml(html) {
@@ -199,6 +203,16 @@ function validateAutoPrepName(name) {
     return name;
 }
 
+// An override is { enabled, mtimeMs, size } of the file it was set for. If the file was replaced or edited since
+// (e.g. deleted in Finder and a new one dropped in under the same name), the choice no longer applies.
+// Plain booleans from older versions are kept as they were.
+function overrideFor(overrides, name, stat) {
+    if (!Object.prototype.hasOwnProperty.call(overrides, name)) return null;
+    const o = overrides[name];
+    if (typeof o !== 'object' || o === null) return Boolean(o);
+    return o.mtimeMs === stat.mtimeMs && o.size === stat.size ? Boolean(o.enabled) : null;
+}
+
 function readAutoPrepEntries(store = readStore(), now = Date.now()) {
     const dir = getAutoPrepDir();
     try {
@@ -242,8 +256,8 @@ function readAutoPrepEntries(store = readStore(), now = Date.now()) {
 
         const { text, truncated } = truncate(raw, MAX_FILE_CHARS);
         const isRecent = now - stat.mtimeMs <= AUTO_PREP_ACTIVE_WINDOW_MS;
-        const hasOverride = Object.prototype.hasOwnProperty.call(overrides, name);
-        const enabled = hasOverride ? Boolean(overrides[name]) : isRecent;
+        const override = overrideFor(overrides, name, stat);
+        const enabled = override === null ? isRecent : override;
 
         items.push({
             name,
@@ -275,7 +289,8 @@ function toggleAutoPrep(name, enabled) {
         const entries = readAutoPrepEntries(store);
         const current = entries.find(e => e.name === name);
         const nextEnabled = typeof enabled === 'boolean' ? enabled : !(current?.enabled ?? false);
-        store.autoPrepOverrides = { ...(store.autoPrepOverrides || {}), [name]: nextEnabled };
+        const override = current ? { enabled: nextEnabled, mtimeMs: current.mtimeMs, size: current.sizeBytes } : nextEnabled;
+        store.autoPrepOverrides = { ...(store.autoPrepOverrides || {}), [name]: override };
         writeStore(store);
         return summarize(store);
     });
@@ -414,17 +429,29 @@ function isInsideAppDataDir(filePath) {
     });
 }
 
-function registerPrepIpcHandlers(ipcMain, dialog) {
-    const wrap =
+// The window that asked, so native dialogs open on top of the always-on-top main window instead of behind it.
+function parentWindowOf(event) {
+    try {
+        const { BrowserWindow } = require('electron');
+        const win = BrowserWindow?.fromWebContents?.(event?.sender);
+        return win && !win.isDestroyed() ? win : null;
+    } catch {
+        return null;
+    }
+}
+
+function registerPrepIpcHandlers(ipcMain, dialog, { getParentWindow = parentWindowOf } = {}) {
+    const guard =
         fn =>
         async (event, ...args) => {
             try {
-                return { success: true, data: await fn(...args) };
+                return { success: true, data: await fn(event, ...args) };
             } catch (err) {
                 console.error('prep IPC error:', err);
                 return { success: false, error: err.message };
             }
         };
+    const wrap = fn => guard((_event, ...args) => fn(...args));
 
     ipcMain.handle(
         'prep:get-state',
@@ -433,15 +460,17 @@ function registerPrepIpcHandlers(ipcMain, dialog) {
 
     ipcMain.handle(
         'prep:pick-files',
-        wrap(async () => {
-            const result = await dialog.showOpenDialog({
+        guard(async event => {
+            const options = {
                 title: 'Add preparatory materials',
                 properties: ['openFile', 'multiSelections'],
                 filters: [
                     { name: 'Documents', extensions: SUPPORTED_EXTS },
                     { name: 'All Files', extensions: ['*'] },
                 ],
-            });
+            };
+            const parent = getParentWindow(event);
+            const result = await (parent ? dialog.showOpenDialog(parent, options) : dialog.showOpenDialog(options));
             if (result.canceled || !result.filePaths.length) return { ...getState(), errors: [] };
             return addFiles(result.filePaths);
         })
@@ -523,4 +552,5 @@ module.exports = {
     getPrepContextForPrompt,
     isInsideAppDataDir,
     registerPrepIpcHandlers,
+    truncate,
 };

@@ -344,3 +344,59 @@ test('auto-prep discovers .md/.txt newest first, auto-enables <24h files, toggle
     assert.equal(listRes.success, true);
     assert.equal(listRes.data.autoPrep.length, 1);
 });
+
+test('A6: an override only applies to the file it was set for; a replaced file is judged on its own age', async () => {
+    const autoDir = prep.getAutoPrepDir();
+    fs.mkdirSync(autoDir, { recursive: true });
+    const file = path.join(autoDir, 'dossier.md');
+    fs.writeFileSync(file, 'first version');
+    await prep.toggleAutoPrep('dossier.md', false);
+    assert.equal(prep.listAutoPrepFiles()[0].enabled, false, 'the choice holds for the same file');
+
+    // deleted in Finder, a new file with the same name dropped in
+    fs.unlinkSync(file);
+    fs.writeFileSync(file, 'second version, a different size');
+    const pack = prep.listAutoPrepFiles()[0];
+    assert.equal(pack.isRecent, true);
+    assert.equal(pack.enabled, true, 'the old Off choice does not follow the new file');
+
+    // overrides written by older versions are plain booleans and keep working
+    const storePath = path.join(process.env.DISCUSSANT_PREP_DIR, 'prep-materials.json');
+    const store = JSON.parse(fs.readFileSync(storePath, 'utf8'));
+    store.autoPrepOverrides['dossier.md'] = false;
+    fs.writeFileSync(storePath, JSON.stringify(store));
+    assert.equal(prep.listAutoPrepFiles()[0].enabled, false);
+});
+
+test('A6: truncation never leaves half a surrogate pair', () => {
+    const emoji = '\u{1F600}';
+    const text = 'a'.repeat(59999) + emoji + 'tail';
+    const { text: cut, truncated } = prep.truncate(text, 60000);
+    assert.equal(truncated, true);
+    const body = cut.split('\n[... truncated')[0];
+    assert.equal(body, 'a'.repeat(59999));
+    assert.ok(!/[\ud800-\udbff]$/.test(body));
+    assert.doesNotThrow(() => encodeURIComponent(cut), 'valid unicode: encodeURIComponent throws on lone surrogates');
+    assert.equal(prep.truncate('abc', 10).truncated, false);
+});
+
+test('C5: the file picker opens as a child of the requesting window', async () => {
+    const handlers = {};
+    const calls = [];
+    const parent = { id: 'main-window' };
+    const dialog = {
+        showOpenDialog: async (...args) => {
+            calls.push(args);
+            return { canceled: true, filePaths: [] };
+        },
+    };
+    prep.registerPrepIpcHandlers({ handle: (ch, fn) => (handlers[ch] = fn) }, dialog, { getParentWindow: event => event.win });
+    assert.equal((await handlers['prep:pick-files']({ win: parent })).success, true);
+    assert.equal(calls[0].length, 2);
+    assert.equal(calls[0][0], parent);
+    assert.equal(calls[0][1].properties.includes('openFile'), true);
+
+    calls.length = 0;
+    await handlers['prep:pick-files']({ win: null });
+    assert.equal(calls[0].length, 1, 'no window found: plain dialog');
+});

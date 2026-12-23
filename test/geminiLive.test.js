@@ -9,10 +9,11 @@ const Module = require('module');
 process.env.DISCUSSANT_CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'discussant-gemini-'));
 
 const sent = [];
+const ipcHandlers = {};
 const fakeElectron = {
     BrowserWindow: { getAllWindows: () => [{ webContents: { send: (ch, data) => sent.push([ch, data]) } }] },
-    ipcMain: { handle() {} },
-    app: { isPackaged: false },
+    ipcMain: { handle: (channel, fn) => (ipcHandlers[channel] = fn) },
+    app: { isPackaged: false, quits: 0, quit() { this.quits++; } },
 };
 const origLoad = Module._load;
 Module._load = function (request, ...rest) {
@@ -25,10 +26,12 @@ class FakeSession {
     constructor(callbacks) {
         this.callbacks = callbacks;
         this.audio = [];
+        this.texts = [];
         this.closed = false;
     }
     sendRealtimeInput(msg) {
         if (msg.audio) this.audio.push(Buffer.from(msg.audio.data, 'base64'));
+        if (msg.text) this.texts.push(msg.text);
     }
     close() {
         this.closed = true;
@@ -38,22 +41,25 @@ class FakeSession {
     }
 }
 
-const live = { connects: 0, sessions: [], delayMs: 20, beforeResolve: null };
+const live = { connects: 0, sessions: [], configs: [], delayMs: 20, beforeResolve: null, rejectAt: null, imageChunks: [] };
 const vertexAuth = require('../src/utils/vertexAuth');
 let preflight = { ok: true };
 vertexAuth.checkVertexAuthStatus = async () => preflight;
 vertexAuth.createVertexGenAIClient = () => ({
     live: {
-        connect: async ({ callbacks }) => {
+        connect: async ({ callbacks, config }) => {
             live.connects++;
+            live.configs.push(config);
+            const attempt = live.connects;
             await sleep(live.delayMs);
+            if (live.rejectAt === attempt) throw new Error(live.rejectWith || 'connect boom');
             const s = new FakeSession(callbacks);
             live.sessions.push(s);
             if (live.beforeResolve) live.beforeResolve(s);
             return s;
         },
     },
-    models: { generateContentStream: async () => (async function* () {})() },
+    models: { generateContentStream: async () => (async function* () { yield* live.imageChunks; })() },
 });
 
 const gemini = require('../src/utils/gemini');
@@ -166,6 +172,188 @@ test('failed preflight returns the classified Vertex error, closes the old sessi
     assert.equal(live.connects, before);
     assert.equal(old.closed, true);
     assert.equal(global.geminiSessionRef.current, null);
+});
+
+const storage = require('../src/storage');
+const { discussionMemory } = require('../src/utils/discussionMemory');
+const textChunk = text => ({ candidates: [{ content: { parts: [{ text }] } }] });
+const waitFor = async (cond, ms = 1000) => {
+    for (let t = 0; t < ms && !cond(); t += 2) await sleep(2);
+    assert.ok(cond(), 'condition not reached in time');
+};
+
+test('C9: audio mode is validated against the three known values', () => {
+    assert.equal(gemini.resolveAudioMode('both', 'mic_only'), 'both');
+    assert.equal(gemini.resolveAudioMode(undefined, 'mic_only'), 'mic_only');
+    assert.equal(gemini.resolveAudioMode('bogus', 'bogus'), 'speaker_only');
+    assert.equal(gemini.resolveAudioMode(undefined, undefined), 'speaker_only');
+});
+
+test('C9: a failed microphone session in both mode is reported to the user, not just logged', async () => {
+    live.delayMs = 5;
+    live.rejectAt = live.connects + 2; // primary STT connects, the mic STT session fails
+    sent.length = 0;
+    const r = await gemini.initializeVertexSession({ prepContext: '', audioMode: 'both' });
+    live.rejectAt = null;
+    assert.equal(r.success, true);
+    assert.match(r.warning, /Microphone transcription unavailable/);
+    assert.ok(sent.some(([ch, t]) => ch === 'update-status' && /Microphone transcription unavailable/.test(t)));
+    assert.equal(gemini.routeAudio('mic', pcm(1)), true);
+});
+
+test('A3: Google Search in Live mode follows the saved preference (off by default)', async () => {
+    storage.updatePreference('vertexMode', 'live');
+    live.delayMs = 5;
+    try {
+        assert.deepEqual(await gemini.getEnabledTools(), []);
+        let before = live.configs.length;
+        assert.equal((await gemini.initializeVertexSession({ prepContext: '' })).success, true);
+        assert.deepEqual(live.configs[before].tools, []);
+
+        storage.updatePreference('googleSearchEnabled', true);
+        assert.deepEqual(await gemini.getEnabledTools(), [{ googleSearch: {} }]);
+        before = live.configs.length;
+        assert.equal((await gemini.initializeVertexSession({ prepContext: '' })).success, true);
+        assert.deepEqual(live.configs[before].tools, [{ googleSearch: {} }]);
+    } finally {
+        storage.updatePreference('googleSearchEnabled', false);
+    }
+});
+
+test('C2: closing while a reconnect is connecting closes the new socket instead of leaking it', async () => {
+    // still in Live mode from the previous test
+    live.delayMs = 5;
+    assert.equal((await gemini.initializeVertexSession({ prepContext: '' })).success, true);
+    const first = global.geminiSessionRef.current;
+    live.delayMs = 40;
+    const before = live.connects;
+    first.serverClose(); // starts reconnectVertex -> connectVertexSession
+    await waitFor(() => live.connects === before + 1);
+    gemini.closeVertexSessions(); // vertexParams becomes null while the socket is still connecting
+    await sleep(100);
+    const opened = live.sessions.at(-1);
+    assert.notEqual(opened, first);
+    assert.equal(opened.closed, true, 'the socket that finished connecting after the close is closed');
+    assert.equal(live.connects, before + 1, 'no further reconnect attempts');
+    assert.equal(global.geminiSessionRef.current, null);
+});
+
+test('C3: when reconnecting is given up the renderer is told and the status ends as closed', async () => {
+    live.delayMs = 5;
+    assert.equal((await gemini.initializeVertexSession({ prepContext: '' })).success, true);
+    const current = global.geminiSessionRef.current;
+    live.rejectAt = live.connects + 1;
+    live.rejectWith = 'invalid_grant: reauth related error (invalid_rapt)'; // credential errors are not retried
+    sent.length = 0;
+    current.serverClose();
+    await waitFor(() => sent.some(([ch]) => ch === 'reconnect-failed'));
+    await sleep(10);
+    live.rejectAt = null;
+    assert.equal(global.geminiSessionRef.current, null);
+    assert.deepEqual(sent.at(-1), ['update-status', 'Session closed']);
+});
+
+test('D1: closing while the microphone session connects does not report a started session', async () => {
+    storage.updatePreference('vertexMode', 'cascade');
+    live.delayMs = 15;
+    const before = live.connects;
+    const p = gemini.initializeVertexSession({ prepContext: '', audioMode: 'both' });
+    await waitFor(() => live.connects === before + 2); // primary is up, the mic session is connecting
+    gemini.closeVertexSessions();
+    const r = await p;
+    assert.equal(r.success, false);
+    assert.match(r.error, /cancelled/);
+    assert.equal(global.geminiSessionRef.current, null);
+    await sleep(40);
+    assert.ok(live.sessions.slice(-2).every(s => s.closed), 'neither socket is left open');
+});
+
+test('B2: a silenced screen analysis is not saved or remembered and still shows a card so the UI settles', async () => {
+    discussionMemory.reset();
+    sent.length = 0;
+    live.imageChunks = [textChunk('[NO_'), textChunk('RESPONSE]')];
+    const r = await gemini.sendImageToVertex('x'.repeat(2000), 'what is this?');
+    assert.deepEqual(r, { success: true, text: '', model: r.model });
+    assert.ok(!sent.some(([ch]) => ch === 'save-screen-analysis'));
+    assert.equal(discussionMemory.getTurnCount(), 0);
+    assert.deepEqual(
+        sent.filter(([ch]) => ch === 'new-response' || ch === 'update-response'),
+        [['new-response', 'Nothing to add about this screen.']]
+    );
+
+    sent.length = 0;
+    live.imageChunks = [textChunk('A chart of latency.'), textChunk('\n\n[NO_RESPONSE]')];
+    const ok = await gemini.sendImageToVertex('x'.repeat(2000), 'what is this?');
+    assert.equal(ok.text, 'A chart of latency.');
+    assert.equal(sent.find(([ch]) => ch === 'save-screen-analysis')[1].analysis.response, 'A chart of latency.');
+    assert.equal(discussionMemory.qa.at(-1).answer, 'A chart of latency.');
+    live.imageChunks = [];
+});
+
+test('A4: Live mode keeps speech that got no answer as an unanswered turn', async () => {
+    storage.updatePreference('vertexMode', 'live');
+    live.delayMs = 5;
+    assert.equal((await gemini.initializeVertexSession({ prepContext: '' })).success, true);
+    const onmessage = live.sessions.at(-1).callbacks.onmessage;
+    const turns = () => sent.filter(([ch]) => ch === 'save-conversation-turn').map(([, d]) => d.turn);
+    sent.length = 0;
+
+    onmessage({ serverContent: { inputTranscription: { text: 'Thanks for joining today.' } } });
+    onmessage({ serverContent: { turnComplete: true } });
+    onmessage({ serverContent: { inputTranscription: { text: 'Where do you live?' } } });
+    onmessage({ serverContent: { modelTurn: { parts: [{ text: '[NO_' }] } } });
+    onmessage({ serverContent: { modelTurn: { parts: [{ text: 'RESPONSE]' }] } } });
+    onmessage({ serverContent: { turnComplete: true } });
+    onmessage({ serverContent: { inputTranscription: { text: 'Why Redis?' } } });
+    onmessage({ serverContent: { modelTurn: { parts: [{ text: 'Because it persists.' }] } } });
+    onmessage({ serverContent: { turnComplete: true } });
+
+    assert.deepEqual(
+        turns().map(t => [t.transcription, t.ai_response]),
+        [
+            ['Thanks for joining today.', ''],
+            ['Where do you live?', ''],
+            ['Why Redis?', 'Because it persists.'],
+        ]
+    );
+    assert.deepEqual(
+        sent.filter(([ch]) => ch === 'new-response').map(([, t]) => t),
+        ['Because it persists.']
+    );
+});
+
+test('B5: Live mode flushes a short held answer at the end of the turn', async () => {
+    const onmessage = live.sessions.at(-1).callbacks.onmessage;
+    sent.length = 0;
+    onmessage({ serverContent: { inputTranscription: { text: 'Is it free?' } } });
+    onmessage({ serverContent: { modelTurn: { parts: [{ text: 'No' }] } } });
+    assert.ok(!sent.some(([ch]) => ch === 'new-response'), 'held while it could still be a silence signal');
+    onmessage({ serverContent: { turnComplete: true } });
+    assert.deepEqual(
+        sent.filter(([ch]) => ch === 'new-response'),
+        [['new-response', 'No']]
+    );
+});
+
+test('B3: a typed message in Live mode is marked as one that must always be answered', async () => {
+    gemini.setupGeminiIpcHandlers(global.geminiSessionRef);
+    assert.equal((await ipcHandlers['initialize-vertex']({}, 'discussant', 'en-US')).success, true);
+    const session = global.geminiSessionRef.current;
+    assert.deepEqual(await ipcHandlers['send-text-message']({}, 'What should I say about pricing?'), { success: true });
+    assert.equal(session.texts.length, 1);
+    assert.match(session.texts[0], /Always answer it; never reply with \[NO_RESPONSE\] to it\./);
+    assert.ok(session.texts[0].endsWith('What should I say about pricing?'));
+});
+
+test('A8: emergency erase closes every Vertex session before wiping', async () => {
+    const { emergencyErase } = require('../src/utils/window');
+    assert.equal((await gemini.initializeVertexSession({ prepContext: '', audioMode: 'both' })).success, true);
+    const sockets = live.sessions.slice(-2);
+    const win = { isDestroyed: () => false, destroy() {} };
+    emergencyErase(win, global.geminiSessionRef);
+    assert.ok(sockets.every(s => s.closed), 'primary and microphone sockets are closed');
+    assert.equal(gemini.routeAudio('system', pcm(1)), false, 'no session parameters left to reconnect with');
+    assert.equal(fakeElectron.app.quits, 1);
 });
 
 test.after(() => {

@@ -225,12 +225,13 @@ export class CustomizeView extends LitElement {
         try {
             const [prefs, keybinds] = await Promise.all([cheatingDaddy.storage.getPreferences(), cheatingDaddy.storage.getKeybinds()]);
             this.googleSearchEnabled = prefs.googleSearchEnabled ?? true;
-            this.fontSize = prefs.fontSize ?? 20;
+            this.fontSize = Number(prefs.fontSize) > 0 ? Number(prefs.fontSize) : 20;
             this.audioMode = prefs.audioMode ?? 'speaker_only';
             this.customPrompt = prefs.customPrompt ?? '';
             this.theme = prefs.theme ?? 'dark';
             if (keybinds) {
-                this.keybinds = { ...this.getDefaultKeybinds(), ...keybinds };
+                // Stored binds without Ctrl/Cmd/Alt (or on Escape/Tab) fall back to the defaults, as in the main process.
+                this.keybinds = window.DiscussantShortcuts.sanitizeKeybinds(keybinds, this.getDefaultKeybinds());
             }
             this.updateFontSize();
             this.requestUpdate();
@@ -385,46 +386,17 @@ export class CustomizeView extends LitElement {
 
     handleKeybindInput(e) {
         e.preventDefault();
-        const modifiers = [];
-        if (e.ctrlKey) modifiers.push('Ctrl');
-        if (e.metaKey) modifiers.push('Cmd');
-        if (e.altKey) modifiers.push('Alt');
-        if (e.shiftKey) modifiers.push('Shift');
-        let mainKey = e.key;
-
-        switch (e.code) {
-            case 'ArrowUp':
-                mainKey = 'Up';
-                break;
-            case 'ArrowDown':
-                mainKey = 'Down';
-                break;
-            case 'ArrowLeft':
-                mainKey = 'Left';
-                break;
-            case 'ArrowRight':
-                mainKey = 'Right';
-                break;
-            case 'Enter':
-                mainKey = 'Enter';
-                break;
-            case 'Space':
-                mainKey = 'Space';
-                break;
-            case 'Backslash':
-                mainKey = '\\';
-                break;
-            default:
-                if (e.key.length === 1) mainKey = e.key.toUpperCase();
-                break;
-        }
-
-        if (['Control', 'Meta', 'Alt', 'Shift'].includes(e.key)) return;
-
+        const recorded = window.DiscussantShortcuts.acceleratorFromKeyEvent(e);
+        if (recorded.ignore) return; // modifier alone, or no Ctrl/Cmd/Alt: a bare key would hijack typing everywhere
         const action = e.target.dataset.action;
-        const keybind = [...modifiers, mainKey].join('+');
-        this.handleKeybindChange(action, keybind);
-        e.target.value = keybind;
+        if (recorded.cancel) {
+            // Escape/Tab leave the field untouched (Tab must not become a system-wide hotkey).
+            e.target.value = this.keybinds[action];
+            e.target.blur();
+            return;
+        }
+        this.handleKeybindChange(action, recorded.accelerator);
+        e.target.value = recorded.accelerator;
         e.target.blur();
     }
 

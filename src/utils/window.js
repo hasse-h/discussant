@@ -1,7 +1,7 @@
 const { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, session } = require('electron');
 const path = require('node:path');
 const storage = require('../storage');
-const { findShortcutAction } = require('./shortcuts');
+const { findShortcutAction, isUsableAccelerator, sanitizeKeybinds } = require('./shortcuts');
 
 const DEFAULT_MAIN_WINDOW_SIZE = { width: 1100, height: 800 };
 const MIN_WINDOW_SIZE = { width: 700, height: 320 };
@@ -11,6 +11,9 @@ const MIN_WINDOW_SIZE = { width: 700, height: 320 };
 let currentKeybinds = getDefaultKeybinds();
 let mainWindowRef = null;
 let registeredToggleShortcut = null;
+let notifyRenderer = null;
+
+const NO_GLOBAL_SHORTCUT_MESSAGE = 'The global hide shortcut is unavailable (in use by another app); the shortcut minimizes the window instead';
 
 function createWindow(sendToRenderer, geminiSessionRef) {
     const mainWindow = new BrowserWindow({
@@ -35,6 +38,7 @@ function createWindow(sendToRenderer, geminiSessionRef) {
     });
 
     mainWindowRef = mainWindow;
+    notifyRenderer = sendToRenderer;
     mainWindow.on('closed', () => {
         if (mainWindowRef === mainWindow) mainWindowRef = null;
     });
@@ -71,6 +75,10 @@ function createWindow(sendToRenderer, geminiSessionRef) {
     });
 
     updateKeybinds(storage.getKeybinds());
+    // The renderer is not listening yet when the shortcut is first registered, so report a failed registration once it is.
+    webContents.once('did-finish-load', () => {
+        if (!registeredToggleShortcut) sendToRenderer('update-status', NO_GLOBAL_SHORTCUT_MESSAGE);
+    });
 
     mainWindow.loadFile(path.join(__dirname, '../index.html'));
 
@@ -90,18 +98,31 @@ function getDefaultKeybinds() {
     };
 }
 
-function toggleWindowVisibility(win = mainWindowRef) {
+// Brings a hidden or minimized window back. Used by the global shortcut, Dock/taskbar activation and a second launch.
+function showWindow(win = mainWindowRef) {
     if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return false;
-    if (win.isVisible() && !win.isMinimized()) {
-        // Hide only — audio capture and live transcription keep running in the background.
-        win.hide();
-        return 'hidden';
-    }
     if (typeof win.isMinimized === 'function' && win.isMinimized()) {
         win.restore();
     }
     win.show();
     if (typeof win.focus === 'function') win.focus();
+    return true;
+}
+
+// recoverable: false when no global shortcut is registered. A window hidden then could not be brought back
+// with the keyboard and has no tray icon, so it is minimized (still reachable from the Dock/taskbar) instead.
+function toggleWindowVisibility(win = mainWindowRef, { recoverable = true } = {}) {
+    if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return false;
+    if (win.isVisible() && !win.isMinimized()) {
+        if (!recoverable && typeof win.minimize === 'function') {
+            win.minimize();
+            return 'minimized';
+        }
+        // Hide only — audio capture and live transcription keep running in the background.
+        win.hide();
+        return 'hidden';
+    }
+    showWindow(win);
     return 'shown';
 }
 
@@ -117,7 +138,7 @@ function registerGlobalToggleShortcut(accelerator, win = mainWindowRef, shortcut
         registeredToggleShortcut = null;
     }
 
-    if (typeof accelerator !== 'string' || !accelerator.trim()) return false;
+    if (typeof accelerator !== 'string' || !isUsableAccelerator(accelerator)) return false;
 
     try {
         const ok = shortcutApi.register(accelerator.trim(), () => {
@@ -156,20 +177,17 @@ function unregisterGlobalShortcuts(shortcutApi = globalShortcut) {
 
 // Accepts untrusted renderer input: only known actions with short string accelerators are kept.
 function updateKeybinds(newKeybinds, options = {}) {
-    const defaults = getDefaultKeybinds();
-    const next = { ...defaults };
-    if (newKeybinds && typeof newKeybinds === 'object') {
-        for (const action of Object.keys(defaults)) {
-            const value = newKeybinds[action];
-            if (typeof value === 'string' && value.length <= 64) next[action] = value;
-        }
-    }
-    currentKeybinds = next;
+    // Unknown actions are dropped; values without Ctrl/Cmd/Alt (or bound to Escape/Tab) fall back to the defaults.
+    currentKeybinds = sanitizeKeybinds(newKeybinds, getDefaultKeybinds());
 
     const shortcutApi = options.globalShortcut ?? globalShortcut;
     const appReady = options.globalShortcut ? true : Boolean(app && typeof app.isReady === 'function' && app.isReady());
     if (appReady && shortcutApi && typeof shortcutApi.register === 'function') {
-        registerGlobalToggleShortcut(currentKeybinds.toggleVisibility, options.mainWindow ?? mainWindowRef, shortcutApi);
+        const registered = registerGlobalToggleShortcut(currentKeybinds.toggleVisibility, options.mainWindow ?? mainWindowRef, shortcutApi);
+        // Later keybind changes can fail to register too; the startup case is reported from did-finish-load.
+        if (!registered && mainWindowRef && notifyRenderer) {
+            notifyRenderer('update-status', NO_GLOBAL_SHORTCUT_MESSAGE);
+        }
     }
 
     return currentKeybinds;
@@ -179,7 +197,7 @@ function handleShortcutAction(action, mainWindow, sendToRenderer, geminiSessionR
     const isMac = process.platform === 'darwin';
     switch (action) {
         case 'toggleVisibility':
-            toggleWindowVisibility(mainWindow);
+            toggleWindowVisibility(mainWindow, { recoverable: Boolean(registeredToggleShortcut) });
             break;
         case 'nextStep':
             sendToRenderer('handle-shortcut', isMac ? 'cmd+enter' : 'ctrl+enter');
@@ -226,12 +244,13 @@ async function confirmEmergencyErase(mainWindow, geminiSessionRef) {
 
 // Wipes in the main process so nothing depends on the renderer finishing before quit.
 function emergencyErase(mainWindow, geminiSessionRef) {
-    const { stopMacOSAudioCapture } = require('./gemini');
+    const { stopMacOSAudioCapture, closeVertexSessions } = require('./gemini');
     const { discussionMemory } = require('./discussionMemory');
     const { closeTransportLog } = require('./transportLogger');
 
     try {
         stopMacOSAudioCapture();
+        closeVertexSessions(); // cascade, mic channel, watchdog and reconnect loop, not just the primary socket
         const liveSession = geminiSessionRef.current;
         geminiSessionRef.current = null;
         if (liveSession) liveSession.close();
@@ -251,6 +270,8 @@ module.exports = {
     getDefaultKeybinds,
     updateKeybinds,
     toggleWindowVisibility,
+    showWindow,
+    emergencyErase,
     registerGlobalToggleShortcut,
     unregisterGlobalShortcuts,
 };

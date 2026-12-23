@@ -1,4 +1,4 @@
-const { isNoResponse, createResponseGate } = require('./silence');
+const { cleanAnswer, createResponseGate, NO_RESPONSE_TOKEN } = require('./silence');
 const { GoogleGenAI, Modality } = require('@google/genai');
 const { BrowserWindow, ipcMain } = require('electron');
 const fs = require('fs');
@@ -131,7 +131,18 @@ function initializeNewSession(profile = null, customPrompt = null) {
 }
 
 function saveConversationTurn(transcription, aiResponse) {
-    if (isNoResponse(aiResponse)) return; // silence signals are never saved as history turns
+    const answer = cleanAnswer(aiResponse);
+    if (!answer) return; // silence signals are never saved as history turns
+    pushConversationTurn(transcription, answer);
+}
+
+// Something the other party said that got no suggested answer: kept so the history shows the whole meeting.
+function saveUnansweredTurn(transcription) {
+    if (typeof transcription !== 'string' || !transcription.trim()) return;
+    pushConversationTurn(transcription, '');
+}
+
+function pushConversationTurn(transcription, answer) {
     if (!currentSessionId) {
         initializeNewSession();
     }
@@ -139,7 +150,7 @@ function saveConversationTurn(transcription, aiResponse) {
     const conversationTurn = {
         timestamp: Date.now(),
         transcription: transcription.trim(),
-        ai_response: aiResponse.trim(),
+        ai_response: answer,
     };
 
     conversationHistory.push(conversationTurn);
@@ -183,53 +194,9 @@ function getCurrentSessionData() {
     };
 }
 
+// Google Search grounding is opt-in (Settings -> Google Search) and read from the stored preference.
 async function getEnabledTools() {
-    const tools = [];
-
-    // Check if Google Search is enabled (default: true)
-    const googleSearchEnabled = await getStoredSetting('googleSearchEnabled', 'true');
-    console.log('Google Search enabled:', googleSearchEnabled);
-
-    if (googleSearchEnabled === 'true') {
-        tools.push({ googleSearch: {} });
-        console.log('Added Google Search tool');
-    } else {
-        console.log('Google Search tool disabled');
-    }
-
-    return tools;
-}
-
-async function getStoredSetting(key, defaultValue) {
-    try {
-        const windows = BrowserWindow.getAllWindows();
-        if (windows.length > 0) {
-            // Wait a bit for the renderer to be ready
-            await new Promise(resolve => setTimeout(resolve, 100));
-
-            // Try to get setting from renderer process localStorage
-            const value = await windows[0].webContents.executeJavaScript(`
-                (function() {
-                    try {
-                        if (typeof localStorage === 'undefined') {
-                            console.log('localStorage not available yet for ${key}');
-                            return '${defaultValue}';
-                        }
-                        const stored = localStorage.getItem('${key}');
-                        return stored || '${defaultValue}';
-                    } catch (e) {
-                        console.error('Error accessing localStorage for ${key}:', e);
-                        return '${defaultValue}';
-                    }
-                })()
-            `);
-            return value;
-        }
-    } catch (error) {
-        console.error('Error getting stored setting for', key, ':', error.message);
-    }
-    console.log('Using default value for', key, ':', defaultValue);
-    return defaultValue;
+    return getPreferences().googleSearchEnabled === true ? [{ googleSearch: {} }] : [];
 }
 
 // helper to check if groq has been configured
@@ -403,6 +370,7 @@ async function sendToGroq(transcription) {
             }
         }
 
+        sendToRenderer.flush();
         const cleanedResponse = stripThinkingTags(fullText);
         const modelKey = modelToUse.split('/').pop();
 
@@ -501,6 +469,7 @@ async function sendToGemma(transcription) {
             }
         }
 
+        sendToRenderer.flush();
         const systemPromptChars = (currentSystemPrompt || 'You are a helpful assistant.').length;
         const historyChars = trimmedHistory.reduce((sum, msg) => sum + (msg.content || '').length, 0);
         const inputChars = systemPromptChars + historyChars;
@@ -596,6 +565,7 @@ async function initializeGeminiSession(apiKey, customPrompt = '', profile = 'int
                     }
 
                     if (message.serverContent?.generationComplete) {
+                        sendToRenderer.flush();
                         if (currentTranscription.trim() !== '') {
                             if (!hasGroqKey() && messageBuffer.trim() !== '') {
                                 saveConversationTurn(currentTranscription, messageBuffer);
@@ -723,9 +693,21 @@ function emitMemoryUpdate() {
     sendToRenderer('discussion-memory-update', { ...discussionMemory.getStatus(), mode: 'live', model: s.model });
 }
 
-function vertexSystemPrompt(googleSearchEnabled = false) {
-    return getSystemPrompt(vertexParams.profile, vertexParams.customPrompt, googleSearchEnabled, vertexParams.prepContext);
+function vertexSystemPrompt(googleSearchEnabled = false, params = vertexParams) {
+    return getSystemPrompt(params.profile, params.customPrompt, googleSearchEnabled, params.prepContext);
 }
+
+const MIC_TRANSCRIPTION_UNAVAILABLE = 'Microphone transcription unavailable; only the other party is being transcribed';
+
+const VALID_AUDIO_MODES = ['speaker_only', 'mic_only', 'both'];
+
+// An explicit mode wins, then the stored preference; anything unknown falls back to speaker_only so main and renderer agree.
+function resolveAudioMode(explicit, preference) {
+    if (VALID_AUDIO_MODES.includes(explicit)) return explicit;
+    return VALID_AUDIO_MODES.includes(preference) ? preference : 'speaker_only';
+}
+
+const cancelledError = () => Object.assign(new Error('Session start was cancelled'), { cancelled: true });
 
 // Commit the current turn (heard speech + streamed answer) into memory and history.
 function commitVertexTurn() {
@@ -736,17 +718,21 @@ function commitVertexTurn() {
         cascade.batcher.flush();
         return;
     }
+    sendToRenderer.flush(); // a short answer still held by the silence gate is shown before it is saved
     const heard = vertexTurn.heard.trim();
     const typed = vertexTurn.typed.trim();
-    const answer = vertexTurn.answer.trim();
+    const raw = vertexTurn.answer.trim();
+    const answer = cleanAnswer(raw);
     vertexTurn = { heard: '', answer: '', typed: '' };
     if (heard) discussionMemory.addOtherPartyUtterance(heard);
-    if (answer && !isNoResponse(answer)) {
+    if (answer) {
         const question = typed || heard;
         discussionMemory.addAssistantAnswer(question, answer);
         saveConversationTurn(question || discussionMemory.lastQuestion || '(no transcript)', answer);
+    } else if (heard) {
+        saveUnansweredTurn(heard);
     }
-    if (heard || answer) emitMemoryUpdate();
+    if (heard || raw) emitMemoryUpdate();
 }
 
 function handleVertexMessage(message) {
@@ -856,13 +842,16 @@ function connectSttSession({ useResumeHandle = false } = {}) {
 }
 
 async function connectVertexSession({ isReconnect = false, useResumeHandle = false } = {}) {
-    if (vertexParams.mode === 'cascade') return connectSttSession({ useResumeHandle });
+    const params = vertexParams; // closeVertexSessions() nulls the module state at any await; this call keeps its own reference
+    if (!params) throw cancelledError();
+    if (params.mode === 'cascade') return connectSttSession({ useResumeHandle });
     const settings = getVertexSettings();
     const client = createVertexGenAIClient({ ...settings, location: settings.sttLocation });
     const enabledTools = await getEnabledTools();
+    if (vertexParams !== params) throw cancelledError();
     const googleSearchEnabled = enabledTools.some(tool => tool.googleSearch);
 
-    let systemPrompt = vertexSystemPrompt(googleSearchEnabled);
+    let systemPrompt = vertexSystemPrompt(googleSearchEnabled, params);
     const memoryContext = isReconnect ? discussionMemory.buildReconnectContext() : '';
     if (memoryContext) systemPrompt += `\n\nMeeting memory so far\n-----\n${memoryContext}\n-----`;
     currentSystemPrompt = systemPrompt;
@@ -878,7 +867,7 @@ async function connectVertexSession({ isReconnect = false, useResumeHandle = fal
         };
         if (modality === Modality.AUDIO) {
             config.outputAudioTranscription = {};
-            config.speechConfig = { languageCode: vertexParams.language };
+            config.speechConfig = { languageCode: params.language };
         }
         return openLive(client, {
             model: settings.model,
@@ -888,22 +877,33 @@ async function connectVertexSession({ isReconnect = false, useResumeHandle = fal
             onmessage: handleVertexMessage,
             onUnexpectedClose: e => {
                 console.log('Vertex Live closed unexpectedly:', e?.reason);
-                if (vertexParams) reconnectVertex('close');
+                if (vertexParams === params) reconnectVertex('close');
             },
         });
     };
+    // A close that lands while the socket is connecting must not leak the socket that just opened.
+    const connect = async modality => {
+        const session = await tryConnect(modality);
+        if (vertexParams !== params) {
+            try {
+                session.close();
+            } catch {}
+            throw cancelledError();
+        }
+        return session;
+    };
 
-    const preferred = vertexParams.modality || (/native-audio/i.test(settings.model) ? Modality.AUDIO : Modality.TEXT);
+    const preferred = params.modality || (/native-audio/i.test(settings.model) ? Modality.AUDIO : Modality.TEXT);
     try {
-        const session = await tryConnect(preferred);
-        vertexParams.modality = preferred;
+        const session = await connect(preferred);
+        params.modality = preferred;
         return session;
     } catch (error) {
-        if (preferred !== Modality.TEXT || vertexParams.modality) throw error;
+        if (error.cancelled || vertexParams !== params || preferred !== Modality.TEXT || params.modality) throw error;
         // Native-audio models reject TEXT output during setup; fall back to AUDIO + output transcription.
         console.warn('Vertex Live TEXT modality failed, retrying with AUDIO:', error.message);
-        const session = await tryConnect(Modality.AUDIO);
-        vertexParams.modality = Modality.AUDIO;
+        const session = await connect(Modality.AUDIO);
+        params.modality = Modality.AUDIO;
         return session;
     }
 }
@@ -1035,7 +1035,7 @@ async function initializeVertexSessionImpl({ profile = 'discussant', customPromp
             language,
             prepContext: typeof prepContext === 'string' ? prepContext : loadPrepContext(),
             modality: null,
-            audioMode: ['speaker_only', 'mic_only', 'both'].includes(audioMode) ? audioMode : getPreferences().audioMode || 'speaker_only',
+            audioMode: resolveAudioMode(audioMode, getPreferences().audioMode),
         };
         vertexParams = params;
         vertexResumeHandle = null;
@@ -1051,34 +1051,41 @@ async function initializeVertexSessionImpl({ profile = 'discussant', customPromp
                 getSystemPrompt: () => vertexSystemPrompt(),
                 memory: discussionMemory,
                 send: sendToRenderer,
-                saveTurn: saveConversationTurn,
+                flushResponse: () => sendToRenderer.flush(),
+                saveTurn: (question, answer) => (answer ? saveConversationTurn(question, answer) : saveUnansweredTurn(question)),
                 classifyError: e => classify(e, settings),
             });
         }
         const session = await connectVertexSession();
         if (vertexParams !== params) {
             session.close(); // closed or restarted while connecting
-            throw new Error('Session start was cancelled');
+            throw cancelledError();
         }
         global.geminiSessionRef.current = session;
         if (session.__closed) throw new Error('Vertex AI Live session closed during setup');
+        let warning = null;
         if (params.audioMode === 'both') {
             try {
                 await startMicChannel();
             } catch (e) {
+                if (vertexParams !== params) throw cancelledError();
                 console.warn('Vertex mic session failed; continuing with the other party only:', e.message);
                 stopMicChannel();
+                warning = MIC_TRANSCRIPTION_UNAVAILABLE;
             }
         }
+        // Close during the mic connect: startMicChannel closed its own socket; do not report a live session.
+        if (vertexParams !== params) throw cancelledError();
+        if (session.__closed) throw new Error('Vertex AI Live session closed during setup');
         watchdog.start();
         emitMemoryUpdate();
-        sendToRenderer('update-status', settings.mode === 'cascade' ? 'Listening...' : 'Live session connected');
-        return { success: true };
+        sendToRenderer('update-status', warning || (settings.mode === 'cascade' ? 'Listening...' : 'Live session connected'));
+        return warning ? { success: true, warning } : { success: true };
     } catch (error) {
-        const message = error.preclassified ? error.message : classify(error, settings).message;
+        const message = error.preclassified || error.cancelled ? error.message : classify(error, settings).message;
         console.error('Failed to initialize Vertex AI session:', message);
         logTransportEvent('vertex.live.init_error', { error: message });
-        sendToRenderer('update-status', message);
+        if (!error.cancelled) sendToRenderer('update-status', message);
         closeVertexSessions();
         return { success: false, error: message };
     } finally {
@@ -1150,6 +1157,7 @@ async function reconnectVertex(reason) {
                 message: `Lost the Vertex AI Live connection (${why}). Discussion memory is kept; restart the session to continue.`,
             });
             closeVertexSessions();
+            sendToRenderer('update-status', 'Session closed');
         }
         return false;
     } finally {
@@ -1340,9 +1348,13 @@ function acceptRendererAudio(source, payload) {
     return { success: true };
 }
 
+// The silence rules are written for speech from the other party; a question the user typed always gets an answer.
+const TYPED_QUESTION_NOTE = `The user typed the following message directly to you. Always answer it; never reply with ${NO_RESPONSE_TOKEN} to it.`;
+
 // ---- Screenshot analysis through Vertex AI ----
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const SCREEN_NOTHING_TO_ADD = 'Nothing to add about this screen.';
 
 async function sendImageToVertex(base64Data, prompt) {
     const settings = getVertexSettings();
@@ -1363,9 +1375,16 @@ async function sendImageToVertex(base64Data, prompt) {
             if (!t) continue;
             sendToRenderer(fullText ? 'update-response' : 'new-response', (fullText += t));
         }
-        saveScreenAnalysis(prompt, fullText, model);
-        if (fullText) discussionMemory.addAssistantAnswer('[Screen analysis]', fullText);
-        return { success: true, text: fullText, model };
+        sendToRenderer.flush();
+        const answer = cleanAnswer(fullText);
+        if (!answer) {
+            // Silence (or an empty reply) has no card of its own; say so, so the screenshot request visibly settles.
+            sendToRenderer('new-response', SCREEN_NOTHING_TO_ADD);
+            return { success: true, text: '', model };
+        }
+        saveScreenAnalysis(prompt, answer, model);
+        discussionMemory.addAssistantAnswer('[Screen analysis]', answer);
+        return { success: true, text: answer, model };
     } catch (error) {
         const message = classify(error, settings).message;
         console.error('Screen analysis failed:', message);
@@ -1468,7 +1487,8 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
                 sendToGroq(text.trim());
             }
 
-            await geminiSessionRef.current.sendRealtimeInput({ text: text.trim() });
+            const typed = currentProviderMode === 'vertex' ? `${TYPED_QUESTION_NOTE}\n${text.trim()}` : text.trim();
+            await geminiSessionRef.current.sendRealtimeInput({ text: typed });
             return { success: true };
         } catch (error) {
             console.error('Error sending text:', error.message);
@@ -1553,7 +1573,6 @@ module.exports = {
     routeAudio,
     resamplePcm16,
     getEnabledTools,
-    getStoredSetting,
     sendToRenderer,
     initializeNewSession,
     saveConversationTurn,
@@ -1561,6 +1580,8 @@ module.exports = {
     startMacOSAudioCapture,
     convertStereoToMono,
     stopMacOSAudioCapture,
+    closeVertexSessions,
+    resolveAudioMode,
     sendImageToVertex,
     setupGeminiIpcHandlers,
     formatSpeakerResults,

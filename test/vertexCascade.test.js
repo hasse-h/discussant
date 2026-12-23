@@ -358,3 +358,138 @@ test('M1: an aborted (superseded) stream records its partial answer', async () =
     assert.ok(texts.some(t => t.startsWith('A1') && t.endsWith('[interrupted]')));
     assert.equal(texts.at(-1), 'B');
 });
+
+// ---- silence handling, empty streams and unanswered turns ----
+
+const fakeStreamDeps = (streams, extra = {}) => {
+    const sent = [];
+    const saved = [];
+    const memory = new DiscussionMemory();
+    const models = [];
+    const deps = {
+        memory,
+        send: (ch, payload) => sent.push([ch, payload]),
+        saveTurn: (q, a) => saved.push([q, a]),
+        getSettings: () => ({ cascadeModel: 'gemini-helium', thinkingLevel: 'MINIMAL' }),
+        getSystemPrompt: () => 'SYS',
+        retryDelayMs: 1,
+        getClient: () => ({
+            models: {
+                generateContentStream: async req => {
+                    models.push(req.model);
+                    const next = streams.shift();
+                    return (async function* () {
+                        for (const c of typeof next === 'function' ? next(req) : next || []) {
+                            await sleep(2);
+                            if (c instanceof Error) throw c;
+                            yield c;
+                        }
+                    })();
+                },
+            },
+        }),
+        ...extra,
+    };
+    return { deps, sent, saved, memory, models };
+};
+
+test('B1: an interrupted partial [NO_RESP is never remembered', async () => {
+    const { deps, memory } = fakeStreamDeps([[part('[NO_RES'), new Error('fetch failed: ECONNRESET'), part('P')]]);
+    const c = createCascade({ ...deps, retryDelayMs: 1 });
+    const r = await c.answer('Why?');
+    assert.equal(r.success, false);
+    assert.ok(!memory.buildTranscript().includes('NO_RES'), memory.buildTranscript());
+
+    const superseded = fakeStreamDeps([[part('[NO_'), part('RESP'), part('ONSE]')], [part('Second answer.')]]);
+    const c2 = createCascade(superseded.deps);
+    const first = c2.answer('first?');
+    await sleep(3);
+    await c2.answer('second?');
+    await first;
+    assert.ok(!superseded.memory.buildTranscript().includes('[NO_'), superseded.memory.buildTranscript());
+});
+
+test('rememberPartial keeps short real partial answers and drops only silence or cut-off tokens', async () => {
+    for (const partial of ['The answer is 42', 'No, use a queue']) {
+        const { deps, memory } = fakeStreamDeps([[part(partial), new Error('fetch failed: ECONNRESET'), part('P')]]);
+        const r = await createCascade({ ...deps, retryDelayMs: 1 }).answer('Why?');
+        assert.equal(r.success, false);
+        assert.ok(memory.buildTranscript().includes(`${partial} [interrupted]`), memory.buildTranscript());
+    }
+    const { deps, memory } = fakeStreamDeps([[part('(No response needed)'), new Error('fetch failed: ECONNRESET')]]);
+    await createCascade({ ...deps, retryDelayMs: 1 }).answer('Why?');
+    assert.ok(!memory.buildTranscript().includes('interrupted'), memory.buildTranscript());
+});
+
+test('silence: [NO_RESPONSE] is neither shown, remembered nor saved as an answer; the question is kept unanswered', async () => {
+    const { deps, saved, memory } = fakeStreamDeps([[part('[NO_'), part('RESPONSE]')]]);
+    const gated = [];
+    const { createResponseGate } = require('../src/utils/silence');
+    const gate = createResponseGate((ch, d) => gated.push([ch, d]));
+    const c = createCascade({ ...deps, send: gate, flushResponse: () => gate.flush() });
+    const r = await c.answer('Where do you live?', {});
+    assert.equal(r.success, true);
+    assert.deepEqual(gated.filter(([ch]) => ch.endsWith('response')), []);
+    assert.deepEqual(saved, [['Where do you live?', '']]);
+    assert.equal(memory.qa.length, 0);
+});
+
+test('B5: a short held answer is flushed at the end of the cascade stream', async () => {
+    const { deps } = fakeStreamDeps([[part('No')]]);
+    const gated = [];
+    const { createResponseGate } = require('../src/utils/silence');
+    const gate = createResponseGate((ch, d) => gated.push([ch, d]));
+    const c = createCascade({ ...deps, send: gate, flushResponse: () => gate.flush() });
+    await c.answer('Is it free?');
+    assert.deepEqual(
+        gated.filter(([ch]) => ch.endsWith('response')),
+        [['new-response', 'No']]
+    );
+});
+
+test('B4: a sentinel appended after a real answer is stripped before saving and remembering', async () => {
+    const { deps, saved, memory } = fakeStreamDeps([[part('Use Redis because it persists.'), part('\n\n[NO_RESPONSE]')]]);
+    const c = createCascade(deps);
+    await c.answer('Which store?');
+    assert.deepEqual(saved, [['Which store?', 'Use Redis because it persists.']]);
+    assert.equal(memory.qa[0].answer, 'Use Redis because it persists.');
+});
+
+test('C13: an empty stream fails over to the next model; all-empty reports "No answer produced"', async () => {
+    const a = fakeStreamDeps([[], [part('Fallback answer.')]]);
+    const ok = await createCascade(a.deps).answer('Why?');
+    assert.equal(ok.success, true);
+    assert.equal(ok.text, 'Fallback answer.');
+    assert.deepEqual(a.models, ['gemini-helium', 'gemini-4-hydrogen']);
+
+    const b = fakeStreamDeps([[], [part('   ')], []]);
+    const failed = await createCascade(b.deps).answer('Why?');
+    assert.equal(failed.success, false);
+    assert.equal(failed.error, 'No answer produced');
+    assert.deepEqual(b.models, ['gemini-helium', 'gemini-4-hydrogen', 'gemini-4-neon']);
+    assert.ok(b.sent.some(([ch, t]) => ch === 'update-status' && t === 'Answer error: No answer produced'));
+    assert.ok(!b.sent.some(([ch, t]) => ch === 'update-status' && t === 'Listening...'));
+    assert.deepEqual(b.saved, [['Why?', '']], 'the unanswered question stays in the history');
+});
+
+test('A4: statements the other party made are saved as unanswered turns', async () => {
+    const { deps, saved } = fakeStreamDeps([]);
+    const c = createCascade(deps);
+    c.batcher.delayMs = 5;
+    c.batcher.push('Thanks for joining today.');
+    await sleep(30);
+    assert.deepEqual(saved, [['Thanks for joining today.', '']]);
+});
+
+test('A4: typed questions are never saved as unanswered other-party speech', async () => {
+    const { deps, saved } = fakeStreamDeps([[part('[NO_RESPONSE]')]]);
+    await createCascade(deps).answer('typed question', { source: 'user' });
+    assert.deepEqual(saved, []);
+});
+
+test('B3: typed questions tell the model to always answer', () => {
+    const r = buildCascadeRequest({ model: 'm', systemPrompt: 's', transcript: '', question: 'q?', source: 'user' });
+    assert.match(r.contents[0].parts[0].text, /Always answer it; never reply with \[NO_RESPONSE\]/);
+    const heard = buildCascadeRequest({ model: 'm', systemPrompt: 's', transcript: '', question: 'q?' });
+    assert.doesNotMatch(heard.contents[0].parts[0].text, /never reply with/);
+});

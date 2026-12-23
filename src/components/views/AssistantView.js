@@ -487,51 +487,16 @@ export class AssistantView extends LitElement {
             : `Listening to your ${profileNames[this.selectedProfile] || 'session'}...`;
     }
 
-    renderMathTokens(content) {
-        const text = String(content ?? '');
-        if (typeof window === 'undefined' || !window.katex) return { text, blocks: [] };
-        const blocks = [];
-        const stash = (expr, displayMode) => {
-            const idx = blocks.length;
-            try {
-                blocks.push(window.katex.renderToString(expr.trim(), { displayMode, throwOnError: false, output: 'html' }));
-            } catch {
-                blocks.push(this.escapeHtml(expr));
-            }
-            return `DISCUSSANTMATHPLACEHOLDER${idx}END`;
-        };
-        // Protect fenced and inline code from math substitution
-        const codeStash = [];
-        let out = text.replace(/(```[\s\S]*?```|`[^`\n]+`)/g, m => {
-            const idx = codeStash.length;
-            codeStash.push(m);
-            return `DISCUSSANTCODEPLACEHOLDER${idx}END`;
-        });
-        out = out.replace(/\$\$([\s\S]+?)\$\$/g, (_, e) => stash(e, true));
-        out = out.replace(/\\\[([\s\S]+?)\\\]/g, (_, e) => stash(e, true));
-        out = out.replace(/\\\(([\s\S]+?)\\\)/g, (_, e) => stash(e, false));
-        // Inline $...$: avoid matching plain currency like $50 or $100K
-        out = out.replace(/(^|[^\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g, (m, pre, expr) => {
-            if (/^[\d,]+(?:\.\d+)?[kKmMbB]?$/.test(expr.trim())) return m;
-            return pre + stash(expr, false);
-        });
-        out = out.replace(/DISCUSSANTCODEPLACEHOLDER(\d+)END/g, (_, i) => codeStash[Number(i)]);
-        return { text: out, blocks };
-    }
-
     renderMarkdown(content) {
-        if (typeof window !== 'undefined' && window.marked) {
+        const md = window.DiscussantMarkdown;
+        if (window.marked && window.DOMPurify && md) {
             try {
-                window.marked.setOptions({
-                    breaks: true,
-                    gfm: true,
+                // Model output is untrusted (it can echo the other party's speech or prep files): sanitized before innerHTML.
+                const rendered = md.renderMarkdownWithMath(content, {
+                    marked: window.marked,
+                    sanitize: html => window.DOMPurify.sanitize(html),
+                    katex: window.katex,
                 });
-                const { text, blocks } = this.renderMathTokens(content);
-                // Model output is untrusted (it can echo the other party's speech or prep files): sanitize before innerHTML.
-                let rendered = window.DOMPurify.sanitize(window.marked.parse(text));
-                if (blocks.length) {
-                    rendered = rendered.replace(/DISCUSSANTMATHPLACEHOLDER(\d+)END/g, (_, i) => blocks[Number(i)] || '');
-                }
                 return this.wrapWordsInSpans(rendered);
             } catch (error) {
                 console.warn('Error parsing markdown:', error);
@@ -658,11 +623,15 @@ export class AssistantView extends LitElement {
     }
 
     async handleScreenAnswer() {
-        if (this.isAnalyzing) return;
-        if (window.captureManualScreenshot) {
-            this.isAnalyzing = true;
-            this._responseCountWhenStarted = this.responses.length;
-            window.captureManualScreenshot();
+        if (this.isAnalyzing || !window.captureManualScreenshot) return;
+        this.isAnalyzing = true;
+        try {
+            await window.captureManualScreenshot();
+        } catch (error) {
+            console.error('Screen analysis failed:', error);
+        } finally {
+            // Early returns (cancelled picker, empty frame) and silent replies add no response card, so never wait for one.
+            this.isAnalyzing = false;
         }
     }
 
@@ -692,12 +661,6 @@ export class AssistantView extends LitElement {
                 this._lastScrollTop = 0;
             } else if (onLatest && this._stickToBottom) {
                 this.scrollToBottom();
-            }
-        }
-
-        if (changedProperties.has('responses') && this.isAnalyzing) {
-            if (this.responses.length > this._responseCountWhenStarted) {
-                this.isAnalyzing = false;
             }
         }
     }
