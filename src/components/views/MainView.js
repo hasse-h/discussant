@@ -286,7 +286,6 @@ export class MainView extends LitElement {
                 </div>
                 <div class="vertex-summary-row"><span class="vertex-key">Region</span><span class="vertex-val">${v.location}</span></div>
                 <div class="vertex-summary-row"><span class="vertex-key">Model</span><span class="vertex-val">${v.model}</span></div>
-                <div class="form-hint"><span class="link" @click=${() => this.onOpenAiSettings()}>Open AI Settings</span></div>
             </div>
 
             <section class="prep-section">
