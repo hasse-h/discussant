@@ -11,17 +11,17 @@ export class MainView extends LitElement {
         }
 
         :host {
+            display: block;
             height: 100%;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            padding: var(--space-xl) var(--space-lg);
+            overflow-y: auto;
+            padding: var(--space-lg);
         }
 
         .form-wrapper {
             width: 100%;
-            max-width: 420px;
+            max-width: 1160px;
+            min-height: 100%;
+            margin: 0 auto;
             display: flex;
             flex-direction: column;
             gap: var(--space-md);
