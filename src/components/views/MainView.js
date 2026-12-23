@@ -1,31 +1,11 @@
 import { html, css, LitElement } from '../../assets/lit-core-2.7.4.min.js';
+import { unifiedPageStyles } from './sharedPageStyles.js';
 import './PrepMaterialsPanel.js';
 
 export class MainView extends LitElement {
-    static styles = css`
-        * {
-            font-family: var(--font);
-            cursor: default;
-            user-select: none;
-            box-sizing: border-box;
-        }
-
-        :host {
-            display: block;
-            height: 100%;
-            overflow-y: auto;
-            padding: var(--space-lg);
-        }
-
-        .form-wrapper {
-            width: 100%;
-            max-width: 1160px;
-            min-height: 100%;
-            margin: 0 auto;
-            display: flex;
-            flex-direction: column;
-            gap: var(--space-md);
-        }
+    static styles = [
+        unifiedPageStyles,
+        css`
 
         .page-title {
             font-size: var(--font-size-xl);
@@ -175,7 +155,8 @@ export class MainView extends LitElement {
             opacity: 0.5;
             font-family: var(--font-mono);
         }
-    `;
+    `,
+    ];
 
     static properties = {
         onStart: { type: Function },
@@ -318,10 +299,14 @@ export class MainView extends LitElement {
 
     render() {
         return html`
-            <div class="form-wrapper">
-                <div class="page-title">White Sun <span class="mode-suffix">Vertex AI</span></div>
-                <div class="page-subtitle">Real-time meeting Q&A powered by Vertex AI Gemini Live</div>
-                ${this._renderVertexMode()}
+            <div class="unified-page">
+                <div class="unified-wrap">
+                    <div>
+                        <div class="page-title">White Sun <span class="mode-suffix">Vertex AI</span></div>
+                        <div class="page-subtitle">Real-time meeting Q&A powered by Vertex AI Gemini Live</div>
+                    </div>
+                    ${this._renderVertexMode()}
+                </div>
             </div>
         `;
     }

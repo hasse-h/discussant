@@ -241,8 +241,8 @@ export class AssistantView extends LitElement {
 
         .response-container hr {
             border: none;
-            border-top: 1px solid var(--border);
-            margin: 1.5em 0;
+            border-top: 1px solid var(--border-strong);
+            margin: 0.9em 0;
         }
 
         .response-container table {

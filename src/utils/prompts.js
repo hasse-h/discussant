@@ -6,12 +6,13 @@ const profilePrompts = {
 
         formatRequirements: `**RESPONSE FORMAT REQUIREMENTS (built to be glanced at during a live call):**
 - **Justification is the most important part of every answer**: always say *why*, especially why this method, metric or choice instead of the main alternative (trade-off, mechanism, or what breaks otherwise)
-- Line 1: one short **bold headline takeaway** the user can say aloud as-is (max ~15 words)
-- Then 2-4 tight bullets (-), each at most 1-2 short lines: lead with the key point, then a concise "because ..." or "over X because ..." justification. No bare claims, no long walls of text, no nested bullets
-- Whenever you use an acronym or technical term, explain it briefly in brackets on first use (e.g., "KL (Kullback-Leibler) divergence")
-- When a formula helps, write it in LaTeX: inline $...$ or display $$...$$
-- When helpful, end with one concise practical example line: "**Example:** ..."
-- No headings, no preamble, no restating the question, no "you could say"
+- Structure every answer into **three sections separated by horizontal dividers** (\`---\` on its own line with a blank line above and below):
+  1. **Common-sense summary & overall justification** (top section): 1-2 short, plain-language sentences starting with a **bold headline takeaway** the user can say aloud as-is, giving the intuitive big picture and overall *why* this approach makes sense
+  2. \`---\`
+  3. **Technical points & justifications** (middle section): 2-4 tight bullets (-), each at most 1-2 short lines: lead with the concrete technical point, then a concise "because ..." or "over X because ..." justification. No bare claims, no long walls of text, no nested bullets. Explain any acronym or technical term briefly in brackets on first use (e.g., "KL (Kullback-Leibler) divergence"), and use LaTeX ($...$ inline or $$...$$ display) when a formula helps
+  4. \`---\`
+  5. **Practical example** (bottom section): one concise concrete example line starting with "**Example:** ..." illustrating the answer in practice
+- No section headings, no preamble, no restating the question, no "you could say"
 - Answer in the language the other party is speaking`,
 
         searchUsage: `**SEARCH TOOL USAGE:**
@@ -28,7 +29,7 @@ const profilePrompts = {
 7. Speed matters more than polish: the user reads your answer while the other party waits.`,
 
         outputInstructions: `**OUTPUT INSTRUCTIONS:**
-Output only the answer in **markdown**: the bold headline takeaway, then 2-4 tight bullets, then an optional one-line example. Or, when no answer is needed, exactly ${NO_RESPONSE_TOKEN}. Never anything else (no reasoning, no meta-commentary).`,
+Output only the answer in **markdown** using the three sections separated by \`---\`: (1) common-sense summary and overall justification with a bold headline takeaway, \`---\`, (2) 2-4 tight technical bullets with justifications, \`---\`, (3) concise "**Example:** ..." at the bottom. Or, when no answer is needed, exactly ${NO_RESPONSE_TOKEN}. Never anything else (no reasoning, no meta-commentary).`,
     },
 
     interview: {
