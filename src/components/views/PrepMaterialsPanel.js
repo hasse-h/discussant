@@ -130,7 +130,7 @@ export class PrepMaterialsPanel extends LitElement {
             display: flex;
             align-items: center;
             gap: var(--space-sm);
-            padding: 4px 6px;
+            padding: 4px 0;
             border-radius: var(--radius-sm);
             font-size: var(--font-size-xs);
         }
@@ -146,7 +146,12 @@ export class PrepMaterialsPanel extends LitElement {
             color: var(--accent);
             border: 1px solid var(--border-strong);
             border-radius: var(--radius-sm);
-            padding: 0 4px;
+            width: 54px;
+            height: 22px;
+            padding: 0;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
             flex-shrink: 0;
         }
 
@@ -237,7 +242,12 @@ export class PrepMaterialsPanel extends LitElement {
 
         .toggle-btn {
             font-size: 10px;
-            padding: 2px 7px;
+            width: 54px;
+            height: 22px;
+            padding: 0;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
             border-radius: 999px;
             border: 1px solid var(--border-strong);
             background: transparent;
