@@ -544,7 +544,7 @@ export class HistoryView extends LitElement {
                     sender: turn.sender || '',
                 });
             }
-            if (hasAnswer) messages.push({ type: 'ai', content: turn.ai_response, timestamp: turn.timestamp });
+            if (hasAnswer) messages.push({ type: 'ai', content: turn.ai_response, timestamp: turn.timestamp, interrupted: Boolean(turn.interrupted) });
         });
         return messages;
     }
@@ -620,7 +620,7 @@ export class HistoryView extends LitElement {
                               <div class="message">
                                   <div class="markdown-body" .innerHTML=${this.renderMarkdown(msg.content)}></div>
                                   <div class="message-footer">
-                                      <span class="message-meta">${this.formatTime(msg.timestamp)}</span>
+                                      <span class="message-meta">${this.formatTime(msg.timestamp)}${msg.interrupted ? ' · Interrupted' : ''}</span>
                                       <button class="copy-btn" @click=${() => this.copyAnswer(msg.content, idx)}>
                                           ${this.copiedIndex === idx ? 'Copied' : 'Copy'}
                                       </button>

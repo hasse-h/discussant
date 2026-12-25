@@ -545,7 +545,7 @@ function formatSessionMarkdown(sessionData) {
                 lines.push(`### Turn${sourceTag} (${timeLabel})`, '');
             }
             if (turn.ai_response) {
-                lines.push('**Answer:**', '', turn.ai_response.trim(), '');
+                lines.push(turn.interrupted ? '**Answer (interrupted):**' : '**Answer:**', '', turn.ai_response.trim(), '');
             }
         }
     } else {
