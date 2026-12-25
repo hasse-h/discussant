@@ -217,6 +217,10 @@ test('F2: a new answer starts at the top, the headline stays pinned and the ques
     await toRenderer('new-response', LONG_ANSWER);
     await view.getByText('2/2').waitFor();
     assert.equal(await top(), 0);
+
+    await toRenderer('new-response', '**Yes**, because all of it fits in memory.\n\n---\n\n- One point');
+    await view.getByText('3/3').waitFor();
+    assert.equal((await headline.textContent()).trim(), 'Yes, because all of it fits in memory.', 'a sentence that starts bold is not torn apart');
     assert.deepEqual(errors, []);
 });
 

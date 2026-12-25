@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { getConfigDir } = require('../storage');
-const { extractFacts } = require('./myFacts');
+const { extractFacts, PREP_BRIEF } = require('./myFacts');
 
 const MAX_FILE_CHARS = 60000;
 const MAX_TOTAL_CHARS = 120000;
@@ -387,7 +387,7 @@ function setNotes(notes) {
 function getPrepContextForPrompt() {
     const store = readStore();
     const items = [];
-    if (store.notes.trim()) items.push({ name: 'Pre-meeting notes', text: store.notes.trim() });
+    if (store.notes.trim()) items.push({ name: PREP_BRIEF, text: store.notes.trim() });
     for (const f of store.files) items.push({ name: f.name, text: f.text });
     for (const f of readAutoPrepEntries(store)) {
         if (f.enabled) items.push({ name: f.name, text: f._text });

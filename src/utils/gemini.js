@@ -158,6 +158,9 @@ function pushConversationTurn(transcription, answer, meta = {}) {
         ...(meta?.interrupted ? { interrupted: true } : {}),
     };
 
+    // "Answer last heard" answers a turn that was already saved without an answer: keep one entry for it.
+    const last = conversationHistory.at(-1);
+    if (answer && last && !last.ai_response && last.transcription === conversationTurn.transcription) conversationHistory.pop();
     conversationHistory.push(conversationTurn);
 
     // Send to renderer to save in IndexedDB

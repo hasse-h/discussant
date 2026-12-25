@@ -9,6 +9,7 @@ const THINKING_LEVELS = ['MINIMAL', 'LOW', 'MEDIUM', 'HIGH', 'XHIGH'];
 const END_OF_TURN_MS = 700;
 const MORE_SPEECH_MS = 2500; // wait for the rest of a turn while new words are still arriving
 const MODEL_DECIDES_WORDS = 8;
+const MAX_IN_FLIGHT = 3; // answer requests running side by side; a talkative stretch must not open one per sentence
 
 const CHALLENGE =
     /\b(explain|elaborate|convince|justify|prove|clarify|walk us through|tell us|concern(ed)?|worried|disagree|not sure|push back|what about)\b/i;
@@ -274,7 +275,7 @@ function createCascade(deps) {
 
     async function runAnswer(q, { source = 'other_party', sender = '', decide = false, force = false } = {}) {
         const meta = { source, sender };
-        const run = { question: q, source, meta, text: '', shown: false, cut: false, controller: new AbortController() };
+        const run = { question: q, source, decide, meta, text: '', shown: false, cut: false, controller: new AbortController() };
         const superseded = { success: false, superseded: true };
         const { cascadeModel, thinkingLevel } = deps.getSettings();
         const transcript = deps.memory.buildTranscriptWindow ? deps.memory.buildTranscriptWindow() : deps.memory.buildTranscript();
@@ -285,6 +286,10 @@ function createCascade(deps) {
         const saveUnanswered = () => {
             if (source === 'other_party') deps.saveTurn(q, '', meta);
         };
+        if (runs.size >= MAX_IN_FLIGHT) {
+            const waiting = [...runs].filter(r => !r.shown);
+            cutShort(waiting.find(r => r.decide) || waiting[0]);
+        }
         runs.add(run);
         try {
             if (!decide) deps.send('update-status', 'Answering...'); // a turn that may need no answer stays quiet until it has one
@@ -312,7 +317,8 @@ function createCascade(deps) {
                             if (run.shown || !couldBeNoResponse(run.text)) show(run);
                         }
                         if (run.cut) return superseded;
-                        if (!run.text.trim()) {
+                        // Nothing to say about a turn that may need no answer is silence, not a failure.
+                        if (!run.text.trim() && !decide) {
                             // A blocked or empty candidate is not an answer: fall through to the next model.
                             run.text = '';
                             lastError = Object.assign(new Error('No answer produced'), { empty: true });
@@ -383,6 +389,8 @@ function createCascade(deps) {
             deps.send('update-status', 'Nothing heard yet to answer');
             return { success: false, error: 'Nothing heard yet' };
         }
+        // Already being answered: pressing the shortcut again must not start over. A turn the model is still judging is forced.
+        if ([...runs].some(r => heard.endsWith(r.question) && (r.shown || !r.decide))) return { success: true, alreadyAnswering: true };
         return answer(heard, { force: true });
     }
 

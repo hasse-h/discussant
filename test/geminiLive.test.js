@@ -434,6 +434,19 @@ test('F3: an answer cut off by the end of the session is saved to history as int
     assert.equal(turn.interrupted, true);
 });
 
+test('F6: a turn answered through "Answer last heard" has one history entry, not two', async () => {
+    const session = await startCascade();
+    live.imageChunks = [textChunk('I led search.')];
+    session.callbacks.onmessage(heard('Your last role.'));
+    session.callbacks.onmessage({ serverContent: { generationComplete: true } });
+    await waitFor(() => savedTurns().at(-1)?.transcription === 'Your last role.', 2000);
+    assert.equal(savedTurns().at(-1).ai_response, '');
+    assert.equal((await gemini.answerLastHeard()).success, true);
+    live.imageChunks = [];
+    const entries = gemini.getCurrentSessionData().history.filter(t => t.transcription === 'Your last role.');
+    assert.deepEqual(entries.map(t => t.ai_response), ['I led search.']);
+});
+
 test('F6: "Answer last heard" needs a session, and in Live mode asks the model about the last words', async () => {
     gemini.closeVertexSessions();
     sent.length = 0;
