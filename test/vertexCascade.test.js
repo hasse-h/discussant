@@ -624,6 +624,54 @@ test('F6: "Answer last heard" answers the last turn, including words still being
     assert.equal(f.requests.length, 1, 'the pending turn is not answered a second time');
 });
 
+test('F6: an empty reply to a remark is silence: no other model is tried and no error is shown', async () => {
+    const f = concurrentDeps(() => []);
+    const c = createCascade(f.deps);
+    const remark = 'We mostly work with fashion data here in our Berlin office.';
+    assert.equal((await c.answer(remark, { decide: true })).success, true);
+    assert.equal(f.requests.length, 1);
+    assert.ok(!f.sent.some(([, s]) => String(s).startsWith('Answer error')));
+    assert.deepEqual(f.saved, [[remark, '']]);
+});
+
+test('F6: pressing "Answer last heard" while that answer is streaming does not start over', async () => {
+    const f = concurrentDeps(() => [part('Because '), part('it '), part('persists.')]);
+    const c = createCascade(f.deps);
+    c.batcher.push('Why Redis?');
+    await sleep(8);
+    assert.deepEqual(await c.answerLastHeard(), { success: true, alreadyAnswering: true });
+    await sleep(40);
+    assert.equal(f.requests.length, 1);
+    assert.deepEqual(f.interrupted, []);
+    assert.deepEqual(f.saved, [['Why Redis?', 'Because it persists.']]);
+});
+
+test('F6: a remark the model is still judging can be forced with "Answer last heard"', async () => {
+    const f = concurrentDeps(req => (/Always answer it, even/.test(promptOf(req)) ? [part('**Yes.**')] : [part('[NO_'), part('RESPONSE]')]));
+    const c = createCascade(f.deps);
+    c.batcher.delayMs = 1;
+    c.batcher.push('We mostly work with fashion data here in our Berlin office.');
+    await sleep(4);
+    assert.equal((await c.answerLastHeard()).text, '**Yes.**');
+    assert.equal(f.requests.length, 2);
+});
+
+test('F3: at most three requests run side by side; a waiting remark gives way before a question', async () => {
+    const f = concurrentDeps(() => [new Promise(() => {})]);
+    const c = createCascade(f.deps);
+    c.answer('first?');
+    c.answer('some long remark that may need no answer', { decide: true });
+    c.answer('second?');
+    c.answer('third?');
+    await sleep(2);
+    const aborted = () => f.requests.filter(r => r.config.abortSignal.aborted).map(r => /<latest_utterance>(.*)<\/latest_utterance>/.exec(promptOf(r))[1]);
+    assert.deepEqual(aborted(), ['some long remark that may need no answer']);
+    c.answer('fourth?');
+    assert.deepEqual(aborted(), ['first?', 'some long remark that may need no answer']);
+    assert.deepEqual(f.interrupted, [['some long remark that may need no answer', ''], ['first?', '']], 'both stay in the history');
+    c.stop();
+});
+
 test('F7: the batcher does not cut a turn while more words are arriving', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const turns = [];
