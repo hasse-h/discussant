@@ -172,6 +172,76 @@ test('emergency erase asks for confirmation; cancelling keeps data and the app',
     assert.equal((await page.evaluate(() => window.cheatingDaddy.storage.getPreferences())).fontSize, 21);
 });
 
+const LONG_ANSWER = [
+    '**I would use a doubly robust estimator, because it stays correct when one of its two models is wrong.** It costs little extra.',
+    '---',
+    ...Array.from({ length: 30 }, (_, n) => `- Point ${n + 1} is here because the answer has to be longer than the window.`),
+    '',
+    '---',
+    '',
+    '**Example:** last line.',
+].join('\n\n');
+const toRenderer = (channel, data) =>
+    app.evaluate(({ BrowserWindow }, [ch, d]) => BrowserWindow.getAllWindows()[0].webContents.send(ch, d), [channel, data]);
+const showView = view =>
+    page.evaluate(v => {
+        const appEl = document.querySelector('cheating-daddy-app');
+        appEl.currentView = v;
+        appEl.requestUpdate();
+    }, view);
+
+test('F2: a new answer starts at the top, the headline stays pinned and the question takes at most 2 lines', async () => {
+    await showView('assistant');
+    const view = page.locator('assistant-view');
+    const box = view.locator('#responseContainer');
+    await toRenderer('transcript-update', { text: 'A very long question that goes on. '.repeat(30), final: true });
+    await toRenderer('new-response', LONG_ANSWER.slice(0, 400));
+    await toRenderer('update-response', LONG_ANSWER);
+    await view.getByText('last line.').waitFor({ state: 'attached' });
+    const top = () => box.evaluate(el => el.scrollTop);
+    assert.equal(await top(), 0, 'streaming does not scroll');
+
+    const headline = view.locator('.headline');
+    assert.match(await headline.textContent(), /^I would use .* is wrong\.$/, 'only the bold sentence is pinned');
+    await box.evaluate(el => el.scrollTo({ top: 600, behavior: 'instant' }));
+    assert.ok((await top()) > 500);
+    const gap = await box.evaluate(el => el.querySelector('.headline').getBoundingClientRect().top - el.getBoundingClientRect().top);
+    assert.ok(Math.abs(gap) < 2, `headline is ${gap}px from the top after scrolling`);
+    await toRenderer('update-response', `${LONG_ANSWER} More.`);
+    await view.getByText('More.').waitFor({ state: 'attached' });
+    assert.ok((await top()) > 500, 'an update does not move the reader');
+
+    const lines = await view.locator('.question-text').evaluate(el => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight));
+    assert.ok(lines > 1.5 && lines < 2.2, `question uses ${lines} lines`);
+
+    await toRenderer('new-response', LONG_ANSWER);
+    await view.getByText('2/2').waitFor();
+    assert.equal(await top(), 0);
+    assert.deepEqual(errors, []);
+});
+
+test('F1: lost audio replaces "Listening" with a red "No audio"; the level meter follows the input', async () => {
+    const view = page.locator('assistant-view');
+    await toRenderer('update-status', 'Listening...');
+    await toRenderer('audio-status', { state: 'ok', level: 0.6, reason: '' });
+    await view.locator('.status-bar', { hasText: 'Listening' }).waitFor();
+    assert.equal(await view.getByRole('meter').getAttribute('aria-valuenow'), '60');
+
+    await toRenderer('audio-status', { state: 'lost', level: 0, reason: 'Audio helper stopped (exit code 1)' });
+    const label = view.locator('.no-audio');
+    await label.waitFor();
+    assert.equal(await label.textContent(), 'No audio');
+    assert.equal(await label.evaluate(el => getComputedStyle(el).color), 'rgb(239, 68, 68)');
+    assert.equal(await page.locator('.live-bar .no-audio').textContent(), 'No audio');
+    assert.equal(await page.getByText('Listening...').count(), 0);
+
+    await toRenderer('audio-status', { state: 'ok', level: 0.3, reason: '' });
+    await label.waitFor({ state: 'detached' });
+    await toRenderer('audio-status', { state: 'idle', level: 0, reason: '' });
+    await showView('main');
+    assert.deepEqual(errors, []);
+});
+
 test('model output is sanitized before rendering (XSS)', async () => {
     const errorsBefore = errors.length;
     await page.evaluate(() => {

@@ -256,6 +256,10 @@ export class CheatingDaddyApp extends LitElement {
             white-space: nowrap;
         }
 
+        .live-bar-text.no-audio {
+            color: var(--danger);
+        }
+
         .live-bar-text.clickable {
             cursor: pointer;
             transition: color var(--transition);
@@ -317,6 +321,7 @@ export class CheatingDaddyApp extends LitElement {
         shouldAnimateResponse: { type: Boolean },
         _storageLoaded: { state: true },
         _updateAvailable: { state: true },
+        _audioLost: { state: true },
     };
 
     constructor() {
@@ -341,6 +346,7 @@ export class CheatingDaddyApp extends LitElement {
         this._storageLoaded = false;
         this._timerInterval = null;
         this._updateAvailable = false;
+        this._audioLost = false; // the main process reports that no audio arrives, whatever the status text says
         this._localVersion = '';
 
         this._loadFromStorage();
@@ -393,6 +399,7 @@ export class CheatingDaddyApp extends LitElement {
                 api.on('update-response', (_, response) => this.updateCurrentResponse(response)),
                 api.on('discard-response', () => this.discardLastResponse()),
                 api.on('update-status', (_, status) => this.setStatus(status)),
+                api.on('audio-status', (_, audio) => (this._audioLost = audio?.state === 'lost')),
                 api.on('reconnect-failed', (_, data) => this.handleReconnectFailed(data)),
             ];
         }
@@ -834,7 +841,13 @@ export class CheatingDaddyApp extends LitElement {
                 </div>
                 <div class="live-bar-center">${profileLabels[this.selectedProfile] || 'Session'}</div>
                 <div class="live-bar-right">
-                    ${this.statusText ? html`<span class="live-bar-text">${this.statusText}</span>` : ''}
+                    ${
+                        this._audioLost
+                            ? html`<span class="live-bar-text no-audio">No audio</span>`
+                            : this.statusText
+                              ? html`<span class="live-bar-text">${this.statusText}</span>`
+                              : ''
+                    }
                     <span class="live-bar-text">${this.getElapsedTime()}</span>
                 </div>
             </div>

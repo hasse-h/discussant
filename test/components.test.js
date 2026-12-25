@@ -272,3 +272,27 @@ test('D2: the saved answer font size is applied when the theme loads, before Set
     assert.match(renderer, /--response-font-size/);
     assert.equal(require('../src/storage').getPreferences().fontSize, 20);
 });
+
+test('F2: only a change of answer scrolls, and it scrolls to the top; streaming leaves the position alone', async () => {
+    const { AssistantView } = await load('views/AssistantView.js');
+    const scrolls = [];
+    const container = { scrollTo: o => scrolls.push(o.top) };
+    const view = instance(AssistantView, { responses: ['a'], currentResponseIndex: 0, updateResponseContent() {} });
+    Object.defineProperty(view, 'shadowRoot', { value: { querySelector: () => container } });
+    view.updated(new Map([['responses', []]]));
+    assert.deepEqual(scrolls, []);
+    view.updated(new Map([['responses', []], ['currentResponseIndex', -1]]));
+    assert.deepEqual(scrolls, [0]);
+});
+
+test('F3: the history view knows which answers were interrupted', async () => {
+    const { HistoryView } = await load('views/HistoryView.js');
+    const view = instance(HistoryView, { conversationMode: 'qa' });
+    const messages = view.collectConversation({
+        conversationHistory: [
+            { transcription: 'q1', ai_response: 'part', interrupted: true },
+            { transcription: 'q2', ai_response: 'full' },
+        ],
+    });
+    assert.deepEqual(messages.filter(m => m.type === 'ai').map(m => m.interrupted), [true, false]);
+});
