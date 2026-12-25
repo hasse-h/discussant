@@ -706,6 +706,12 @@ export class AssistantView extends LitElement {
         if (/^H[1-6]$/.test(first.tagName)) return first.classList.add('headline');
         const strong = first.firstChild;
         if (first.tagName !== 'P' || strong?.nodeName !== 'STRONG') return;
+        // A short bold word ("**Yes**, because ...") is only the start of its sentence: pin the paragraph, do not split it.
+        // A long paragraph is not pinned: it would cover the answer.
+        if (strong.textContent.trim().split(/\s+/).length < 4) {
+            if (first.textContent.length <= 240) first.classList.add('headline');
+            return;
+        }
         const headline = document.createElement('p');
         headline.className = 'headline';
         headline.appendChild(strong);
