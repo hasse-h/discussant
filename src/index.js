@@ -13,7 +13,7 @@ const { registerPrepIpcHandlers } = require('./utils/prepMaterials');
 
 // Display name only. User data lives in the fixed 'discussant-config' directory (storage.js getConfigDir),
 // which does not depend on the app name, so renaming keeps existing settings, history and prep materials.
-app.setName('White Sun');
+app.setName('Whitsun');
 
 const geminiSessionRef = { current: null };
 let mainWindow = null;

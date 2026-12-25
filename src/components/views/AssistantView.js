@@ -429,7 +429,7 @@ export class AssistantView extends LitElement {
 
     async _clearMemory() {
         if (!window.electronAPI) return;
-        if (!window.confirm('Clear discussion memory? White Sun will forget everything said so far in this meeting.')) return;
+        if (!window.confirm('Clear discussion memory? Whitsun will forget everything said so far in this meeting.')) return;
         try {
             await window.electronAPI.invoke('discussion-memory:clear');
             this._memoryTurns = 0;

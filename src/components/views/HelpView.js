@@ -160,9 +160,9 @@ export class HelpView extends LitElement {
                     <div class="page-title">Help</div>
 
                     <section class="surface">
-                        <div class="surface-title">About White Sun</div>
+                        <div class="surface-title">About Whitsun</div>
                         <p class="about-text">
-                            White Sun (formerly Discussant) is a fork of Cheating Daddy by sohzm, licensed under GPL-3.0. Upstream source, license and credits are linked
+                            Whitsun (formerly Discussant) is a fork of Cheating Daddy by sohzm, licensed under GPL-3.0. Upstream source, license and credits are linked
                             below.
                         </p>
                         <div class="link-row">

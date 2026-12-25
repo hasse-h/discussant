@@ -59,7 +59,7 @@ func detectPlatform(appName: String, bundleId: String, title: String, docUrl: St
     }
 
     if browserBundleIds.contains(bundleId) || lowerApp.contains("chrome") || lowerApp.contains("safari") || lowerApp.contains("arc") || lowerApp.contains("edge") {
-        if lowerUrl.contains("meet.google.com") || lowerTitle.contains("meet -") || lowerTitle.contains("google meet") || lowerTitle.contains("white sun meet") {
+        if lowerUrl.contains("meet.google.com") || lowerTitle.contains("meet -") || lowerTitle.contains("google meet") || lowerTitle.contains("whitsun meet") {
             return "meet"
         }
         if lowerUrl.contains("teams.microsoft.com") || lowerUrl.contains("teams.live.com") || lowerTitle.contains("microsoft teams") {

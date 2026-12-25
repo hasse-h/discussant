@@ -38,7 +38,7 @@ function detectPlatform(appName, bundleId, title, docUrl) {
             lowerUrl.includes('meet.google.com') ||
             lowerTitle.includes('meet -') ||
             lowerTitle.includes('google meet') ||
-            lowerTitle.includes('white sun meet')
+            lowerTitle.includes('whitsun meet')
         ) {
             return 'meet';
         }

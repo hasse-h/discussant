@@ -22,7 +22,7 @@ function defaultDirs(platform) {
     return JSON.parse(execFileSync(process.execPath, ['-e', script], { env, encoding: 'utf8' }));
 }
 
-test('renaming the app to White Sun keeps the discussant-config data directory', () => {
+test('renaming the app to Whitsun keeps the discussant-config data directory', () => {
     const home = os.homedir();
     const expected = {
         darwin: path.join(home, 'Library', 'Application Support', 'discussant-config'),
@@ -39,18 +39,18 @@ test('renaming the app to White Sun keeps the discussant-config data directory',
     }
 });
 
-test('packaged app and UI use the White Sun name', () => {
+test('packaged app and UI use the Whitsun name', () => {
     const pkg = require('../package.json');
     const forge = require('../forge.config.js');
     assert.equal(pkg.name, 'discussant', 'npm package name stays internal');
-    assert.equal(pkg.productName, 'White Sun');
-    assert.equal(forge.packagerConfig.name, 'White Sun');
+    assert.equal(pkg.productName, 'Whitsun');
+    assert.equal(forge.packagerConfig.name, 'Whitsun');
     assert.equal(forge.packagerConfig.appBundleId, 'com.electron.discussant', 'bundle id unchanged so macOS permissions persist');
     for (const text of Object.values(forge.packagerConfig.extendInfo)) assert.ok(!text.includes('Discussant'), text);
 
     const read = rel => fs.readFileSync(path.join(root, rel), 'utf8');
-    assert.match(read('src/index.js'), /app\.setName\('White Sun'\)/);
-    assert.match(read('src/index.html'), /<title>White Sun<\/title>/);
-    assert.match(read('src/components/app/CheatingDaddyApp.js'), /<h1>White Sun<\/h1>/);
-    assert.match(read('src/components/views/MainView.js'), /page-title">White Sun /);
+    assert.match(read('src/index.js'), /app\.setName\('Whitsun'\)/);
+    assert.match(read('src/index.html'), /<title>Whitsun<\/title>/);
+    assert.match(read('src/components/app/CheatingDaddyApp.js'), /<h1>Whitsun<\/h1>/);
+    assert.match(read('src/components/views/MainView.js'), /page-title">Whitsun /);
 });

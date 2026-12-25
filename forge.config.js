@@ -11,15 +11,15 @@ module.exports = {
     packagerConfig: {
         asar: true,
         extraResource,
-        name: 'White Sun',
+        name: 'Whitsun',
         // Keep the previous bundle identifier so macOS treats the renamed app as the same app
         // (microphone and screen & system audio recording permissions stay granted).
         appBundleId: 'com.electron.discussant',
         icon: 'src/assets/logo',
         extendInfo: {
-            NSMicrophoneUsageDescription: 'White Sun listens to your microphone to transcribe the meeting and answer questions.',
-            NSAudioCaptureUsageDescription: 'White Sun captures system audio to transcribe the other meeting participants.',
-            NSScreenCaptureUsageDescription: 'White Sun captures the screen only when you ask it about what is shown.',
+            NSMicrophoneUsageDescription: 'Whitsun listens to your microphone to transcribe the meeting and answer questions.',
+            NSAudioCaptureUsageDescription: 'Whitsun captures system audio to transcribe the other meeting participants.',
+            NSScreenCaptureUsageDescription: 'Whitsun captures the screen only when you ask it about what is shown.',
         },
         // Keep dev-only files out of the app bundle. Patterns are matched against paths relative to the project root.
         ignore: [
@@ -55,8 +55,8 @@ module.exports = {
             name: '@electron-forge/maker-squirrel',
             config: {
                 name: 'discussant',
-                productName: 'White Sun',
-                shortcutName: 'White Sun',
+                productName: 'Whitsun',
+                shortcutName: 'Whitsun',
                 createDesktopShortcut: true,
                 createStartMenuShortcut: true,
             },
@@ -70,8 +70,8 @@ module.exports = {
             platforms: ['linux'],
             config: {
                 options: {
-                    name: 'White Sun',
-                    productName: 'White Sun',
+                    name: 'Whitsun',
+                    productName: 'Whitsun',
                     genericName: 'AI Assistant',
                     description: 'Real-time meeting Q&A assistant',
                     categories: ['Office'],

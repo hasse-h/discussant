@@ -21,7 +21,7 @@ export class FeedbackView extends LitElement {
                     <div class="page-title">Feedback</div>
 
                     <section class="surface">
-                        <p class="about-text">Report White Sun bugs and feedback at https://github.com/hasse-h/discussant/issues.</p>
+                        <p class="about-text">Report Whitsun bugs and feedback at https://github.com/hasse-h/discussant/issues.</p>
                     </section>
                 </div>
             </div>

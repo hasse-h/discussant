@@ -1,6 +1,6 @@
 {
     "name": "discussant",
-    "productName": "White Sun",
+    "productName": "Whitsun",
     "version": "0.9.0",
     "description": "Real-time meeting Q&A assistant powered by Vertex AI Gemini Live. Fork of sohzm/cheating-daddy (GPL-3.0).",
     "main": "src/index.js",
@@ -49,7 +49,7 @@
         "jszip": "^3.10.2",
         "playwright-core": "^1.66.1"
     },
-    "homepage": "https://github.com/hasse-h/discussant",
+    "homepage": "https://github.com/hasse-h/whitsun",
     "contributors": [
         "Discussant contributors"
     ]

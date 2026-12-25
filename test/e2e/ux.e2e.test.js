@@ -50,7 +50,7 @@ test('window is opaque, not always-on-top, not transparent', async () => {
 test('main workspace renders prep panel, Start Listening and header controls', async () => {
     await page.locator('prep-materials-panel').waitFor();
     await page.getByRole('button', { name: 'Start Listening' }).waitFor();
-    assert.equal(await page.locator('.sidebar-brand h1').textContent(), 'White Sun');
+    assert.equal(await page.locator('.sidebar-brand h1').textContent(), 'Whitsun');
     for (const label of ['Home', 'AI Settings', 'History', 'Settings', 'Help']) {
         assert.ok(await page.locator('.nav-item', { hasText: label }).first().isVisible(), `${label} nav visible`);
     }

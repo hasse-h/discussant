@@ -764,7 +764,7 @@ export class CheatingDaddyApp extends LitElement {
         return html`
             <div class="sidebar ${this._isLiveMode() ? 'hidden' : ''}">
                 <div class="sidebar-brand">
-                    <h1>White Sun</h1>
+                    <h1>Whitsun</h1>
                 </div>
                 <nav class="sidebar-nav">
                     ${items.map(

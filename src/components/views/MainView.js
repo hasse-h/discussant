@@ -302,7 +302,7 @@ export class MainView extends LitElement {
             <div class="unified-page">
                 <div class="unified-wrap">
                     <div>
-                        <div class="page-title">White Sun <span class="mode-suffix">Vertex AI</span></div>
+                        <div class="page-title">Whitsun <span class="mode-suffix">Vertex AI</span></div>
                         <div class="page-subtitle">Real-time meeting Q&A powered by Vertex AI Gemini Live</div>
                     </div>
                     ${this._renderVertexMode()}

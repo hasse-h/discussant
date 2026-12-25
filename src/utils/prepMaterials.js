@@ -483,7 +483,7 @@ function registerPrepIpcHandlers(ipcMain, dialog, { getParentWindow = parentWind
                 throw new Error('Expected an array of up to 100 file paths');
             }
             // Never let the renderer pull Discussant's own credentials, history or logs into the prompt
-            if (filePaths.some(isInsideAppDataDir)) throw new Error("Files inside White Sun's own data directory cannot be added");
+            if (filePaths.some(isInsideAppDataDir)) throw new Error("Files inside Whitsun's own data directory cannot be added");
             return addFiles(filePaths);
         })
     );
