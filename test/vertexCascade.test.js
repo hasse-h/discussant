@@ -657,3 +657,14 @@ test('F7: a held turn survives a session change and is joined with the rest', t 
     t.mock.timers.tick(2500);
     assert.equal(turns.at(-1), 'We use Kafka', 'nothing more came: the turn still ends');
 });
+
+test('F3 with chat: chat waits for spoken answers, and each card is announced with the question it answers', async () => {
+    const f = concurrentDeps(req => (/typed in the meeting chat/.test(promptOf(req)) ? [part('C')] : promptOf(req).includes('first?</latest') ? [part('t', true), part('A')] : [part('[NO_RESPONSE]')]));
+    const c = createCascade(f.deps);
+    const first = c.answer('first?');
+    const chat = c.answer('What is the SLA?', { source: 'chat', sender: 'Bob' });
+    const remark = c.answer('a remark nobody needs to answer', { decide: true });
+    await Promise.all([first, chat, remark]);
+    const cards = f.sent.filter(([ch]) => ch === 'question-meta' || ch === 'new-response').map(([, d]) => (typeof d === 'string' ? d : `${d.source}:${d.question}`));
+    assert.deepEqual(cards, ['audio:first?', 'A', 'chat:What is the SLA?', 'C']);
+});
