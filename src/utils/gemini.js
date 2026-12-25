@@ -9,6 +9,7 @@ const { getSystemPrompt } = require('./prompts');
 const { getApiKey, getGroqApiKey, incrementCharUsage, getConfig, getPreferences, getCredentials, getConfigDir } = require('../storage');
 const { detectGcloudDefaults, checkVertexAuthStatus, classifyVertexError, createVertexGenAIClient, resolveVertexConfig } = require('./vertexAuth');
 const { createCascade, isUtteranceEnd, resolveThinkingLevel, chunkText: cascadeChunkText } = require('./vertexCascade');
+const { createChatWatcher } = require('./chatWatcher');
 const { TARGET_RATE, convertStereoToMono, resamplePcm16, parsePcmRate, rmsLevel, AudioSender } = require('./audioPipeline');
 const { singleFlight, connectWithTimeout, reconnectDelay, LiveWatchdog } = require('./liveSession');
 const { discussionMemory } = require('./discussionMemory');
@@ -130,10 +131,10 @@ function initializeNewSession(profile = null, customPrompt = null) {
     }
 }
 
-function saveConversationTurn(transcription, aiResponse) {
+function saveConversationTurn(transcription, aiResponse, meta = {}) {
     const answer = cleanAnswer(aiResponse);
     if (!answer) return; // silence signals are never saved as history turns
-    pushConversationTurn(transcription, answer);
+    pushConversationTurn(transcription, answer, meta);
 }
 
 // Something the other party said that got no suggested answer: kept so the history shows the whole meeting.
@@ -142,7 +143,7 @@ function saveUnansweredTurn(transcription) {
     pushConversationTurn(transcription, '');
 }
 
-function pushConversationTurn(transcription, answer) {
+function pushConversationTurn(transcription, answer, meta = {}) {
     if (!currentSessionId) {
         initializeNewSession();
     }
@@ -151,6 +152,8 @@ function pushConversationTurn(transcription, answer) {
         timestamp: Date.now(),
         transcription: transcription.trim(),
         ai_response: answer,
+        source: meta?.source === 'chat' ? 'chat' : meta?.source === 'user' ? 'user' : 'audio',
+        ...(meta?.sender ? { sender: meta.sender } : {}),
     };
 
     conversationHistory.push(conversationTurn);
@@ -1500,6 +1503,7 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
         if (process.platform !== 'darwin') return { success: false, error: 'macOS audio capture only available on macOS' };
         try {
             const success = await startMacOSAudioCapture();
+            startChatWatcherIfEnabled();
             return success ? { success } : { success, error: 'SystemAudioDump could not start (missing, not executable or quarantined)' };
         } catch (error) {
             console.error('Error starting macOS audio capture:', error.message);
@@ -1515,6 +1519,7 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
     ipcMain.handle('close-session', async () => {
         try {
             stopMacOSAudioCapture();
+            stopChatWatcher();
 
             if (currentProviderMode === 'vertex') {
                 commitVertexTurn();
@@ -1566,6 +1571,40 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
     ipcMain.handle('update-google-search-setting', async () => ({ success: true }));
 }
 
+let sessionActiveForChat = false;
+const chatWatcher = createChatWatcher({
+    onAccessibilityStatus({ trusted }) {
+        sendToRenderer('chat-accessibility-status', { trusted });
+    },
+    onMessage(msg) {
+        if (!msg || !msg.text) return;
+        if (vertexCascade) {
+            vertexCascade.answer(msg.text, { source: 'chat', sender: msg.sender || '' });
+        }
+    },
+});
+
+function startChatWatcherIfEnabled() {
+    sessionActiveForChat = true;
+    const prefs = getPreferences();
+    if (prefs.answerChatQuestions !== false) {
+        chatWatcher.start();
+    }
+}
+
+function stopChatWatcher() {
+    sessionActiveForChat = false;
+    chatWatcher.stop();
+}
+
+function setAnswerChatQuestionsEnabled(enabled) {
+    if (enabled && sessionActiveForChat) {
+        chatWatcher.start();
+    } else {
+        chatWatcher.stop();
+    }
+}
+
 module.exports = {
     initializeGeminiSession,
     initializeVertexSession,
@@ -1579,6 +1618,7 @@ module.exports = {
     getCurrentSessionData,
     startMacOSAudioCapture,
     convertStereoToMono,
+    setAnswerChatQuestionsEnabled,
     stopMacOSAudioCapture,
     closeVertexSessions,
     resolveAudioMode,

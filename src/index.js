@@ -6,7 +6,7 @@ const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { createWindow, updateKeybinds, unregisterGlobalShortcuts, showWindow } = require('./utils/window');
-const { setupGeminiIpcHandlers, stopMacOSAudioCapture, closeVertexSessions, sendToRenderer } = require('./utils/gemini');
+const { setupGeminiIpcHandlers, stopMacOSAudioCapture, closeVertexSessions, sendToRenderer, setAnswerChatQuestionsEnabled } = require('./utils/gemini');
 const { setupSingleInstance, registerAppLifecycle } = require('./utils/appLifecycle');
 const storage = require('./storage');
 const { registerPrepIpcHandlers } = require('./utils/prepMaterials');
@@ -133,6 +133,9 @@ function setupStorageIpcHandlers() {
     ipcMain.handle('storage:update-preference', async (event, key, value) => {
         try {
             storage.updatePreference(key, value);
+            if (key === 'answerChatQuestions') {
+                setAnswerChatQuestionsEnabled(Boolean(value));
+            }
             return { success: true };
         } catch (error) {
             console.error('Error updating preference:', error);
@@ -269,6 +272,16 @@ function setupGeneralIpcHandlers() {
             return { success: true };
         } catch (error) {
             console.error('Error quitting application:', error);
+            return { success: false, error: error.message };
+        }
+    });
+
+    ipcMain.handle('open-accessibility-settings', async () => {
+        try {
+            await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
+            return { success: true };
+        } catch (error) {
+            console.error('Error opening Accessibility settings:', error);
             return { success: false, error: error.message };
         }
     });

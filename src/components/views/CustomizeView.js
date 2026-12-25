@@ -182,6 +182,7 @@ export class CustomizeView extends LitElement {
         layoutMode: { type: String },
         keybinds: { type: Object },
         googleSearchEnabled: { type: Boolean },
+        answerChatQuestions: { type: Boolean },
         fontSize: { type: Number },
         theme: { type: String },
         onProfileChange: { type: Function },
@@ -206,6 +207,7 @@ export class CustomizeView extends LitElement {
         this.onImageQualityChange = () => {};
         this.onLayoutModeChange = () => {};
         this.googleSearchEnabled = true;
+        this.answerChatQuestions = true;
         this.isClearing = false;
         this.isRestoring = false;
         this.clearStatusMessage = '';
@@ -225,6 +227,7 @@ export class CustomizeView extends LitElement {
         try {
             const [prefs, keybinds] = await Promise.all([cheatingDaddy.storage.getPreferences(), cheatingDaddy.storage.getKeybinds()]);
             this.googleSearchEnabled = prefs.googleSearchEnabled ?? true;
+            this.answerChatQuestions = prefs.answerChatQuestions ?? true;
             this.fontSize = Number(prefs.fontSize) > 0 ? Number(prefs.fontSize) : 20;
             this.audioMode = prefs.audioMode ?? 'speaker_only';
             this.customPrompt = prefs.customPrompt ?? '';
@@ -351,6 +354,11 @@ export class CustomizeView extends LitElement {
         this.requestUpdate();
     }
 
+    async handleAnswerChatQuestionsChange(e) {
+        this.answerChatQuestions = e.target.checked;
+        await cheatingDaddy.storage.updatePreference('answerChatQuestions', this.answerChatQuestions);
+    }
+
     async handleGoogleSearchChange(e) {
         this.googleSearchEnabled = e.target.checked;
         await cheatingDaddy.storage.updatePreference('googleSearchEnabled', this.googleSearchEnabled);
@@ -424,6 +432,7 @@ export class CustomizeView extends LitElement {
                 audioMode: 'speaker_only',
                 fontSize: 20,
                 googleSearchEnabled: false,
+                answerChatQuestions: true,
                 theme: 'dark',
             };
             for (const [key, value] of Object.entries(defaults)) {
@@ -442,6 +451,7 @@ export class CustomizeView extends LitElement {
             this.audioMode = defaults.audioMode;
             this.fontSize = defaults.fontSize;
             this.googleSearchEnabled = defaults.googleSearchEnabled;
+            this.answerChatQuestions = defaults.answerChatQuestions;
             this.customPrompt = defaults.customPrompt;
             this.theme = defaults.theme;
 
@@ -603,6 +613,22 @@ export class CustomizeView extends LitElement {
 
     renderPrivacySection() {
         return html`
+            <section class="surface">
+                <div class="surface-title">Meeting Chat</div>
+                <label class="checkbox-row" style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;">
+                    <input
+                        type="checkbox"
+                        .checked=${this.answerChatQuestions}
+                        @change=${this.handleAnswerChatQuestionsChange}
+                    />
+                    <div>
+                        <div style="font-weight:500;">Answer chat questions</div>
+                        <div class="control-help" style="margin-top:2px;">
+                            White Sun reads new messages from Google Meet and Microsoft Teams chat and answers real questions live.
+                        </div>
+                    </div>
+                </label>
+            </section>
             <section class="surface danger-surface">
                 <div class="surface-title danger">Privacy and Data</div>
                 <div style="display:flex;gap:var(--space-sm);flex-wrap:wrap;">

@@ -7,6 +7,7 @@ const INVOKE_CHANNELS = new Set([
     'discussion-memory:get',
     'get-app-version',
     'initialize-vertex',
+    'open-accessibility-settings',
     'open-external',
     'prep:add-files',
     'prep:clear-all',
@@ -50,12 +51,14 @@ const INVOKE_CHANNELS = new Set([
 const SEND_CHANNELS = new Set(['update-keybinds', 'log-message']);
 
 const RECEIVE_CHANNELS = new Set([
+    'chat-accessibility-status',
     'discard-response',
     'discussion-memory-update',
     'handle-shortcut',
     'navigate-next-response',
     'navigate-previous-response',
     'new-response',
+    'question-meta',
     'reconnect-failed',
     'save-conversation-turn',
     'save-screen-analysis',

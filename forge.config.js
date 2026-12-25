@@ -1,10 +1,16 @@
+const fs = require('fs');
 const { FusesPlugin } = require('@electron-forge/plugin-fuses');
 const { FuseV1Options, FuseVersion } = require('@electron/fuses');
+
+const extraResource = ['./src/assets/SystemAudioDump'];
+if (fs.existsSync('./src/assets/MeetingChatReader')) {
+    extraResource.push('./src/assets/MeetingChatReader');
+}
 
 module.exports = {
     packagerConfig: {
         asar: true,
-        extraResource: ['./src/assets/SystemAudioDump'],
+        extraResource,
         name: 'White Sun',
         // Keep the previous bundle identifier so macOS treats the renamed app as the same app
         // (microphone and screen & system audio recording permissions stay granted).
@@ -26,6 +32,7 @@ module.exports = {
             /^\/docs($|\/)/,
             /^\/src\/assets\/old($|\/)/,
             /^\/src\/assets\/SystemAudioDump$/, // shipped via extraResource instead
+            /^\/src\/assets\/MeetingChatReader$/, // shipped via extraResource instead
             /^\/(CLAUDE|AGENTS|README|CHANGELOG)\.md$/,
             /^\/\.(prettierrc|prettierignore|gitignore|editorconfig|env.*)$/,
             /^\/entitlements\.plist$/,

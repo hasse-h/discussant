@@ -535,7 +535,15 @@ export class HistoryView extends LitElement {
         history.forEach(turn => {
             const hasAnswer = Boolean(turn.ai_response && String(turn.ai_response).trim());
             if (mode === 'qa' && !hasAnswer) return;
-            if (turn.transcription) messages.push({ type: 'user', content: turn.transcription, timestamp: turn.timestamp });
+            if (turn.transcription) {
+                messages.push({
+                    type: 'user',
+                    content: turn.transcription,
+                    timestamp: turn.timestamp,
+                    source: turn.source || 'audio',
+                    sender: turn.sender || '',
+                });
+            }
             if (hasAnswer) messages.push({ type: 'ai', content: turn.ai_response, timestamp: turn.timestamp });
         });
         return messages;

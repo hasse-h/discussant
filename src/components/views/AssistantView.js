@@ -378,6 +378,8 @@ export class AssistantView extends LitElement {
 
     static properties = {
         responses: { type: Array },
+        responseMeta: { type: Array },
+        chatAccessibilityMissing: { type: Boolean },
         currentResponseIndex: { type: Number },
         selectedProfile: { type: String },
         onSendText: { type: Function },
@@ -698,15 +700,50 @@ export class AssistantView extends LitElement {
         const idx = this.currentResponseIndex;
         const hasResponse = count > 0 && idx >= 0;
 
+        const currentMeta = Array.isArray(this.responseMeta) ? this.responseMeta[idx] : null;
+        const isChatSource = currentMeta?.source === 'chat';
+        const chatLabel = currentMeta?.sender ? `Chat · ${currentMeta.sender}` : 'Chat';
+        const questionText = (isChatSource && currentMeta?.question) || this._heard || this._lastQuestion;
+
         return html`
             <link rel="stylesheet" href="assets/katex/katex.min.css" />
             ${this._renderStatusBar()}
             ${
-                this._heard || this._lastQuestion
+                this.chatAccessibilityMissing
+                    ? html`
+                          <div
+                              class="accessibility-banner"
+                              style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;margin-bottom:8px;border-radius:6px;background:rgba(255,193,7,0.12);border:1px solid rgba(255,193,7,0.35);font-size:12px;"
+                          >
+                              <span>Accessibility permission needed to read meeting chat.</span>
+                              <button
+                                  class="action-btn"
+                                  style="white-space:nowrap;"
+                                  @click=${() => window.electronAPI?.invoke('open-accessibility-settings')}
+                              >
+                                  Open Accessibility Settings
+                              </button>
+                          </div>
+                      `
+                    : ''
+            }
+            ${
+                questionText
                     ? html`
                           <div class="question">
-                              <div class="question-label">${this._heard ? 'They said' : 'They asked'}</div>
-                              <div class="question-text">${this._heard || this._lastQuestion}</div>
+                              <div class="question-label" style="display:flex;align-items:center;gap:6px;">
+                                  ${
+                                      isChatSource
+                                          ? html`<span
+                                                style="font-size:10px;font-weight:600;padding:1px 6px;border-radius:4px;background:rgba(99,102,241,0.2);color:#a5b4fc;text-transform:uppercase;letter-spacing:0.03em;"
+                                                >${chatLabel}</span
+                                            >`
+                                          : this._heard
+                                            ? 'They said'
+                                            : 'They asked'
+                                  }
+                              </div>
+                              <div class="question-text">${questionText}</div>
                           </div>
                       `
                     : ''

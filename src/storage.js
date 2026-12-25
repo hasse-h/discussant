@@ -28,6 +28,7 @@ const DEFAULT_PREFERENCES = {
     selectedScreenshotInterval: '5',
     selectedImageQuality: 'medium',
     advancedMode: false,
+    answerChatQuestions: true,
     audioMode: 'speaker_only',
     fontSize: 20,
     googleSearchEnabled: false,
@@ -531,11 +532,17 @@ function formatSessionMarkdown(sessionData) {
         lines.push('## Conversation', '');
         for (const turn of history) {
             const timeLabel = formatLocalTimeWithSeconds(turn.timestamp || sessionData.createdAt);
-            const speaker = turn.speaker || 'Question';
+            const speaker =
+                turn.source === 'chat'
+                    ? turn.sender
+                        ? `Chat · ${turn.sender}`
+                        : 'Chat'
+                    : turn.speaker || (turn.source === 'audio' ? 'Audio' : 'Question');
+            const sourceTag = turn.source ? ` [${turn.source}]` : '';
             if (turn.transcription) {
-                lines.push(`### ${speaker} (${timeLabel})`, '', turn.transcription.trim(), '');
+                lines.push(`### ${speaker}${sourceTag} (${timeLabel})`, '', turn.transcription.trim(), '');
             } else if (turn.ai_response) {
-                lines.push(`### Turn (${timeLabel})`, '');
+                lines.push(`### Turn${sourceTag} (${timeLabel})`, '');
             }
             if (turn.ai_response) {
                 lines.push('**Answer:**', '', turn.ai_response.trim(), '');

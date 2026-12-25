@@ -306,6 +306,8 @@ export class CheatingDaddyApp extends LitElement {
         selectedProfile: { type: String },
         selectedLanguage: { type: String },
         responses: { type: Array },
+        responseMeta: { type: Array },
+        chatAccessibilityMissing: { type: Boolean },
         currentResponseIndex: { type: Number },
         selectedScreenshotInterval: { type: String },
         selectedImageQuality: { type: String },
@@ -330,6 +332,7 @@ export class CheatingDaddyApp extends LitElement {
         this.selectedImageQuality = 'medium';
         this.layoutMode = 'normal';
         this.responses = [];
+        this.responseMeta = [];
         this.currentResponseIndex = -1;
         this._viewInstances = new Map();
         this._awaitingNewResponse = false;
@@ -380,7 +383,13 @@ export class CheatingDaddyApp extends LitElement {
         const api = window.electronAPI;
         if (api) {
             this._unsubscribers = [
-                api.on('new-response', (_, response) => this.addNewResponse(response)),
+                api.on('question-meta', (_, meta) => {
+                    this._pendingQuestionMeta = meta;
+                }),
+                api.on('chat-accessibility-status', (_, status) => {
+                    this.chatAccessibilityMissing = status ? !status.trusted : false;
+                }),
+                api.on('new-response', (_, response, meta) => this.addNewResponse(response, meta)),
                 api.on('update-response', (_, response) => this.updateCurrentResponse(response)),
                 api.on('discard-response', () => this.discardLastResponse()),
                 api.on('update-status', (_, status) => this.setStatus(status)),
@@ -432,9 +441,12 @@ export class CheatingDaddyApp extends LitElement {
         }
     }
 
-    addNewResponse(response) {
+    addNewResponse(response, meta = null) {
         const wasOnLatest = this.currentResponseIndex === this.responses.length - 1;
+        const resolvedMeta = meta ?? this._pendingQuestionMeta ?? null;
+        this._pendingQuestionMeta = null;
         this.responses = [...this.responses, response];
+        this.responseMeta = [...(this.responseMeta || []), resolvedMeta];
         if (wasOnLatest || this.currentResponseIndex === -1) {
             this.currentResponseIndex = this.responses.length - 1;
         }
@@ -444,9 +456,11 @@ export class CheatingDaddyApp extends LitElement {
 
     // The silence gate showed text that turned out to be a [NO_RESPONSE] signal: remove its card again.
     discardLastResponse() {
+        this._pendingQuestionMeta = null;
         if (!this.responses.length) return;
         const wasOnLatest = this.currentResponseIndex === this.responses.length - 1;
         this.responses = this.responses.slice(0, -1);
+        this.responseMeta = (this.responseMeta || []).slice(0, -1);
         if (wasOnLatest || this.currentResponseIndex >= this.responses.length) this.currentResponseIndex = this.responses.length - 1;
         this.requestUpdate();
     }
@@ -538,6 +552,8 @@ export class CheatingDaddyApp extends LitElement {
         }
         this.setStatus(result.warning || capture.warning || 'Live');
         this.responses = [];
+        this.responseMeta = [];
+        this._pendingQuestionMeta = null;
         this.currentResponseIndex = -1;
         this.startTime = Date.now();
         this.sessionActive = true;
@@ -650,6 +666,8 @@ export class CheatingDaddyApp extends LitElement {
                 return html`
                     <assistant-view
                         .responses=${this.responses}
+                        .responseMeta=${this.responseMeta}
+                        .chatAccessibilityMissing=${this.chatAccessibilityMissing}
                         .currentResponseIndex=${this.currentResponseIndex}
                         .selectedProfile=${this.selectedProfile}
                         .statusText=${this.statusText}

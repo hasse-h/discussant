@@ -9,6 +9,7 @@
         "package": "electron-forge package",
         "make": "electron-forge make",
         "publish": "electron-forge publish",
+        "build:chat-reader": "swiftc -O -o src/assets/MeetingChatReader src/native/MeetingChatReader.swift",
         "lint": "echo \"No linting configured\"",
         "test": "node --test test/*.test.js",
         "test:ux": "node --test --test-concurrency=1 test/e2e/*.test.js"
