@@ -1,6 +1,7 @@
 import { html, css, LitElement } from '../../assets/lit-core-2.7.4.min.js';
 import { unifiedPageStyles } from './sharedPageStyles.js';
 import './PrepMaterialsPanel.js';
+import './MyFactsPanel.js';
 
 export class MainView extends LitElement {
     static styles = [
@@ -292,6 +293,8 @@ export class MainView extends LitElement {
             <section class="prep-section">
                 <prep-materials-panel></prep-materials-panel>
             </section>
+
+            <my-facts-panel></my-facts-panel>
 
             ${this._renderStartButton()} ${this.startError ? html`<div class="start-error" role="alert">${this.startError}</div>` : ''}
         `;

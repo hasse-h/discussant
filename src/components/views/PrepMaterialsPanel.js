@@ -21,8 +21,6 @@ export class PrepMaterialsPanel extends LitElement {
         _dragging: { state: true },
         _busy: { state: true },
         _error: { state: true },
-        _facts: { state: true },
-        _factsText: { state: true },
     };
 
     static styles = css`
@@ -272,70 +270,6 @@ export class PrepMaterialsPanel extends LitElement {
             color: var(--text-muted);
         }
 
-        .facts-list {
-            list-style: none;
-            margin: 0;
-            padding: 0;
-            display: flex;
-            flex-direction: column;
-            gap: 2px;
-            max-height: 180px;
-            overflow-y: auto;
-        }
-
-        .fact {
-            display: flex;
-            align-items: flex-start;
-            gap: var(--space-sm);
-            padding: 3px 0;
-            font-size: var(--font-size-xs);
-            color: var(--text-primary);
-        }
-
-        .fact.left-out .fact-text {
-            color: var(--text-muted);
-        }
-
-        .fact-text {
-            flex: 1;
-            min-width: 0;
-            line-height: var(--line-height);
-            user-select: text;
-        }
-
-        .fact-source {
-            color: var(--text-muted);
-            font-size: 10px;
-            max-width: 140px;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-            border: 1px solid var(--border);
-            border-radius: 999px;
-            padding: 1px 7px;
-            flex-shrink: 0;
-        }
-
-        .fact button {
-            padding: 2px 8px;
-            flex-shrink: 0;
-        }
-
-        .facts-footer {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: var(--space-sm);
-        }
-
-        .link-btn {
-            border: none;
-            background: transparent;
-            color: var(--text-secondary);
-            padding: 0;
-            text-decoration: underline;
-        }
-
         .error {
             display: flex;
             align-items: flex-start;
@@ -363,26 +297,18 @@ export class PrepMaterialsPanel extends LitElement {
         this._notesTimer = null;
         this._notesSaving = null;
         this._notesVersion = 0;
-        this._facts = null;
-        this._factsText = '';
-        this._factsTimer = null;
-        this._factsSaving = null;
-        this._factsVersion = 0;
         this._errorTimer = null;
         // Start (button or Cmd+Enter) asks every panel to finish saving the notes before the prompt is built.
         this._onFlushRequest = e => {
             if (!Array.isArray(e.detail?.pending)) return;
             const save = this._pendingNotesSave();
             if (save) e.detail.pending.push(save);
-            const facts = this._pendingFactsSave();
-            if (facts) e.detail.pending.push(facts);
         };
     }
 
     connectedCallback() {
         super.connectedCallback();
         this._call('prep:get-state');
-        this._loadFacts();
         window.addEventListener('focus', this._onWindowFocus);
         window.addEventListener('discussant:flush-prep', this._onFlushRequest);
     }
@@ -392,7 +318,6 @@ export class PrepMaterialsPanel extends LitElement {
         window.removeEventListener('focus', this._onWindowFocus);
         window.removeEventListener('discussant:flush-prep', this._onFlushRequest);
         if (this._notesTimer) this._flushNotes();
-        if (this._factsTimer) this._flushFacts();
         clearTimeout(this._errorTimer);
     }
 
@@ -403,7 +328,7 @@ export class PrepMaterialsPanel extends LitElement {
             if (!res?.success) throw new Error(res?.error || 'Unknown error');
             // The user typed while this request was in flight: its copy of the notes is already stale.
             this._applyState(res.data, { keepNotes: notesVersion !== this._notesVersion });
-            if (channel !== 'prep:get-state') this._loadFacts(); // files or packs changed: the extracted facts may have changed
+            if (channel !== 'prep:get-state') this._notifyPrepChanged();
             return res.data;
         } catch (err) {
             this._showError(err.message);
@@ -484,6 +409,7 @@ export class PrepMaterialsPanel extends LitElement {
                 const res = await ipc().invoke('prep:set-notes', this._notes);
                 if (!res?.success) throw new Error(res?.error || 'Could not save notes');
                 this._applyState(res.data, { keepNotes: true });
+                this._notifyPrepChanged();
             } catch (err) {
                 this._showError(err.message);
             }
@@ -500,129 +426,8 @@ export class PrepMaterialsPanel extends LitElement {
         return this._notesTimer ? this._flushNotes() : this._notesSaving;
     }
 
-    async _loadFacts() {
-        const version = this._factsVersion;
-        try {
-            const res = await ipc().invoke('my-facts:get');
-            if (!res?.success) throw new Error(res?.error || 'Could not load My Facts');
-            this._applyFacts(res.data, { keepText: version !== this._factsVersion });
-        } catch (err) {
-            this._showError(err.message);
-        }
-    }
-
-    _applyFacts(state, { keepText = false } = {}) {
-        if (!state) return;
-        this._facts = state;
-        if (!keepText && !this._factsTimer && !this._factsSaving) this._factsText = state.text || '';
-    }
-
-    _onFactsInput(e) {
-        this._factsText = e.target.value;
-        this._factsVersion++;
-        clearTimeout(this._factsTimer);
-        this._factsTimer = setTimeout(() => this._flushFacts(), NOTES_SAVE_DELAY_MS);
-    }
-
-    _flushFacts() {
-        clearTimeout(this._factsTimer);
-        this._factsTimer = null;
-        const version = this._factsVersion;
-        const save = (async () => {
-            try {
-                const res = await ipc().invoke('my-facts:set-text', this._factsText);
-                if (!res?.success) throw new Error(res?.error || 'Could not save My Facts');
-                this._applyFacts(res.data, { keepText: version !== this._factsVersion });
-            } catch (err) {
-                this._showError(err.message);
-            }
-        })();
-        this._factsSaving = save;
-        save.finally(() => {
-            if (this._factsSaving === save) this._factsSaving = null;
-        });
-        return save;
-    }
-
-    _pendingFactsSave() {
-        return this._factsTimer ? this._flushFacts() : this._factsSaving;
-    }
-
-    async _factAction(channel, text) {
-        // Save what is typed first, so Keep adds to the latest list.
-        const pending = this._pendingFactsSave();
-        if (pending) await pending;
-        try {
-            const res = await ipc().invoke(channel, ...(text === undefined ? [] : [text]));
-            if (!res?.success) throw new Error(res?.error || 'Could not update My Facts');
-            this._applyFacts(res.data);
-        } catch (err) {
-            this._showError(err.message);
-        }
-    }
-
-    _renderFacts() {
-        const f = this._facts;
-        const extracted = f?.extracted || [];
-        return html`
-            <div class="sub-section my-facts-section">
-                <span class="auto-prep-title">My Facts</span>
-                <textarea
-                    aria-label="My Facts"
-                    maxlength="20000"
-                    placeholder="One fact per line, e.g. I led the search relevance team at ..."
-                    .value=${this._factsText}
-                    @input=${this._onFactsInput}
-                    @blur=${() => this._factsTimer && this._flushFacts()}
-                ></textarea>
-                <span class="hint">Facts about you, one per line. Whitsun uses these first when a question is about you.</span>
-                ${
-                    extracted.length
-                        ? html`<span class="hint">Found in your prep files and transcripts:</span>
-                              <ul class="facts-list">
-                                  ${extracted.map(
-                                      fact => html`<li class="fact ${fact.included ? '' : 'left-out'}">
-                                          <span class="fact-text">${fact.text}</span>
-                                          <span class="fact-source" title=${fact.source}>${fact.source}</span>
-                                          ${!fact.included ? html`<span class="fact-source">Over the limit</span>` : ''}
-                                          <button
-                                              title="Add to your own facts"
-                                              aria-label="Keep: ${fact.text}"
-                                              @click=${() => this._factAction('my-facts:keep', fact.text)}
-                                          >
-                                              Keep
-                                          </button>
-                                          <button
-                                              class="remove"
-                                              title="Remove this fact"
-                                              aria-label="Dismiss: ${fact.text}"
-                                              @click=${() => this._factAction('my-facts:dismiss', fact.text)}
-                                          >
-                                              ×
-                                          </button>
-                                      </li>`
-                                  )}
-                              </ul>`
-                        : ''
-                }
-                ${
-                    f
-                        ? html`<div class="facts-footer">
-                              <span class="hint">
-                                  ${f.count} of ${f.maxFacts} facts · ${formatChars(f.chars)} of ${formatChars(f.maxChars)} used
-                              </span>
-                              ${
-                                  f.dismissedCount
-                                      ? html`<button class="link-btn" @click=${() => this._factAction('my-facts:restore-dismissed')}>
-                                            Restore ${f.dismissedCount} dismissed
-                                        </button>`
-                                      : ''
-                              }
-                          </div>`
-                        : ''
-                }
-            </div>
-        `;
+    _notifyPrepChanged() {
+        if (typeof this.dispatchEvent === 'function') this.dispatchEvent(new CustomEvent('prep-changed', { bubbles: true, composed: true }));
     }
 
     _onDragOver(e) {
@@ -675,10 +480,8 @@ export class PrepMaterialsPanel extends LitElement {
                         @input=${this._onNotesInput}
                         @blur=${() => this._notesTimer && this._flushNotes()}
                     ></textarea>
-                    <span class="hint">Lines under a "My facts" heading are used first when a question is about you.</span>
+                    <span class="hint">Lines under a "My facts" heading are also picked up in My Facts.</span>
                 </div>
-
-                ${this._renderFacts()}
 
                 <div class="sub-section">
                     <span class="auto-prep-title">Upload Materials</span>
