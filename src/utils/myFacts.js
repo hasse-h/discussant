@@ -21,6 +21,22 @@ const FIRST_PERSON_SPOKEN = /\b(I|I['’](ve|m|d)|[Mm]y|[Ww]e|[Ww]e['’]ve|[Oo]
 const EXPERIENCE =
     /\b(built|build|led|lead|designed|developed|shipped|launched|reduced|cut|increased|improved|own|owned|ran|trained|migrated|created|founded|managed|worked|work|wrote|published|studied|responsible|delivered|implemented|introduced|saved|grew|joined|moved|measured|tested)\b/i;
 
+// Wishes, guesses and hypotheticals ("I would like to lead a team", "If I built this again") say nothing about what was done.
+const NOT_DONE = /\b(would|could|should|might|maybe|perhaps|if (I|we)|I (think|guess|hope|want|plan))\b|\bI['’]d\b/i;
+
+// First-person text counts only in the user's own papers: the Prep Brief, a file with his name on it, or one whose name
+// says nothing but "cv", "notes" and the like. "I" in anna_cv.pdf or an interviewer's profile is somebody else.
+const PREP_BRIEF = 'Pre-meeting notes';
+const OWN_WORD = /^(my|me|own|about|cv\d*|resume|résumé|notes?|prep|draft|final|v?\d+|en|fi)$/i;
+function isOwnPaper(name) {
+    if (name === PREP_BRIEF) return true;
+    const words = name
+        .replace(/\.[^.]+$/, '')
+        .split(/[^\p{L}\p{N}]+/u)
+        .filter(Boolean);
+    return words.some(w => /^hasse/i.test(w)) || words.every(w => OWN_WORD.test(w));
+}
+
 const tidy = text =>
     text
         .replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '')
@@ -80,11 +96,12 @@ function extractFacts(items) {
         explicit.push(...listed.map(t => ({ text: t, source: name })));
 
         const transcript = parseTranscript(text);
+        if (!transcript && !isOwnPaper(name)) continue;
         const own = transcript ? transcript.filter(t => USER_SPEAKER.test(t.speaker)).map(t => t.text) : text.split('\n');
         const firstPerson = transcript ? FIRST_PERSON_SPOKEN : FIRST_PERSON;
         for (const sentence of own.flatMap(sentences)) {
             const score = experienceScore(sentence);
-            if (score < 2 || sentence.length < 25 || sentence.endsWith('?') || !firstPerson.test(sentence)) continue;
+            if (score < 2 || sentence.length < 25 || sentence.endsWith('?') || !firstPerson.test(sentence) || NOT_DONE.test(sentence)) continue;
             found.push({ text: sentence, source: name, score });
         }
     }
@@ -105,4 +122,4 @@ function extractFacts(items) {
     return facts;
 }
 
-module.exports = { extractFacts, parseTranscript, MAX_FACTS, MAX_FACTS_CHARS };
+module.exports = { PREP_BRIEF, extractFacts, parseTranscript, MAX_FACTS, MAX_FACTS_CHARS };

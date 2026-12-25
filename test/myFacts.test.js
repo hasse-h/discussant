@@ -56,6 +56,22 @@ test('F8: an explicit "My facts" section comes first; company text and questions
     ]);
 });
 
+test("F8: first-person text in other people's papers is never attributed to the user", () => {
+    const text = 'I lead the search team of 40 people. I built the first ranking system in 2015.';
+    for (const name of ['leonidas_linkedin.md', 'anna_cv.pdf', 'company.md', '2026-12-22_zalando-dossier.md'])
+        assert.deepEqual(texts([{ name, text }]), [], name);
+    for (const name of ['Pre-meeting notes', 'cv.pdf', 'my-cv_2026.pdf', 'Hasse H CV.docx', 'cv_hasse_final.pdf', 'notes.md'])
+        assert.equal(texts([{ name, text }]).length, 2, name);
+    // an explicit section is the user's own statement in any file
+    assert.deepEqual(texts([{ name: 'zalando-dossier.md', text: `${text}\n## My facts\n- Led 6 people` }]), ['Led 6 people']);
+});
+
+test('F8: wishes and hypotheticals are not facts', () => {
+    const text =
+        "I would like to lead a team of 5 people one day.\nIf I built this again I would use Kafka.\nI'd have designed it in 2 steps.\nI built the first version in 3 months.";
+    assert.deepEqual(texts([{ name: 'notes', text }]), ['I built the first version in 3 months.']);
+});
+
 test('F8: the list stays short and has no duplicates', () => {
     const many = Array.from({ length: 100 }, (_, i) => `I built system number ${i} for the logistics team in Helsinki.`).join('\n');
     const facts = extractFacts([
