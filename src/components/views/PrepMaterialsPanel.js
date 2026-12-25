@@ -211,6 +211,11 @@ export class PrepMaterialsPanel extends LitElement {
             color: var(--text-muted);
         }
 
+        .hint {
+            color: var(--text-secondary);
+            font-size: var(--font-size-xs);
+        }
+
         .sub-section {
             display: flex;
             flex-direction: column;
@@ -468,6 +473,7 @@ export class PrepMaterialsPanel extends LitElement {
                         @input=${this._onNotesInput}
                         @blur=${() => this._notesTimer && this._flushNotes()}
                     ></textarea>
+                    <span class="hint">Lines under a "My facts" heading are used first when a question is about you.</span>
                 </div>
 
                 <div class="sub-section">
@@ -480,6 +486,7 @@ export class PrepMaterialsPanel extends LitElement {
                     >
                         Drop .txt, .md, .html, .pdf, .docx, .csv or .json files here
                     </div>
+                    <span class="hint">A file with "formula" in its name (formulas.md) is used as your checked formula sheet.</span>
 
                     ${
                         this._files.length

@@ -201,3 +201,35 @@ test('A2: showWindow brings a hidden, minimized window back and ignores destroye
     assert.equal(showWindow(fakeWindow({ destroyed: true })), false);
     assert.equal(showWindow(null), false);
 });
+
+// ---- F6: "Answer last heard" ----
+
+test('F6: "Answer last heard" is a global shortcut on a free combination, next to the hide shortcut', () => {
+    const defaults = getDefaultKeybinds();
+    assert.equal(defaults.answerLastHeard, process.platform === 'darwin' ? 'Cmd+Shift+Enter' : 'Ctrl+Shift+Enter');
+    assert.equal(new Set(Object.values(defaults)).size, Object.keys(defaults).length, 'no two actions share a combination');
+
+    const registered = new Map();
+    const api = {
+        register: (accel, cb) => !registered.has(accel) && Boolean(registered.set(accel, cb)),
+        unregister: accel => registered.delete(accel),
+        unregisterAll: () => registered.clear(),
+    };
+    let pressed = 0;
+    const options = { globalShortcut: api, onAnswerLastHeard: () => pressed++ };
+    updateKeybinds(null, options);
+    assert.deepEqual([...registered.keys()].sort(), [defaults.toggleVisibility, defaults.answerLastHeard].sort());
+    registered.get(defaults.answerLastHeard)();
+    assert.equal(pressed, 1);
+
+    // the two shortcuts can trade places
+    updateKeybinds({ toggleVisibility: defaults.answerLastHeard, answerLastHeard: defaults.toggleVisibility }, options);
+    assert.equal(registered.size, 2);
+    registered.get(defaults.toggleVisibility)();
+    assert.equal(pressed, 2);
+
+    updateKeybinds({ answerLastHeard: 'A' }, options);
+    assert.ok(registered.has(defaults.answerLastHeard), 'a bare key falls back to the default');
+    unregisterGlobalShortcuts(api);
+    assert.equal(registered.size, 0);
+});

@@ -2,6 +2,7 @@
 
 const TARGET_RATE = 16000; // all Vertex Live STT input is 16 kHz mono PCM16
 const BYTES_PER_SECOND = TARGET_RATE * 2;
+const RECONNECT_BUFFER_BYTES = 30 * BYTES_PER_SECOND; // audio kept while a Live session is being replaced (under 1 MB)
 
 // Interleaved 16-bit stereo -> mono by averaging L and R.
 function convertStereoToMono(stereoBuffer) {
@@ -54,7 +55,7 @@ function rmsLevel(buffer) {
 
 // Fixed-size byte ring of PCM chunks: drop-oldest once over capacity.
 class PcmRingBuffer {
-    constructor(maxBytes = 4 * BYTES_PER_SECOND) {
+    constructor(maxBytes = RECONNECT_BUFFER_BYTES) {
         this.maxBytes = maxBytes;
         this.chunks = [];
         this.bytes = 0;
@@ -81,11 +82,13 @@ class PcmRingBuffer {
  * getSession() -> session with sendRealtimeInput, or null.
  */
 class AudioSender {
-    constructor(getSession, { maxBytes = 4 * BYTES_PER_SECOND, onSent } = {}) {
+    constructor(getSession, { maxBytes = RECONNECT_BUFFER_BYTES, onSent, now = Date.now } = {}) {
         this.getSession = getSession;
         this.pending = new PcmRingBuffer(maxBytes);
         this.sending = false;
         this.onSent = onSent;
+        this.now = now;
+        this.sent = new PcmRingBuffer(maxBytes); // recently sent audio, for replay when the server never reacted to it
         this.paused = false; // true while a reconnect is swapping sessions
     }
     push(pcm16k) {
@@ -98,6 +101,14 @@ class AudioSender {
     }
     clear() {
         this.pending.drain();
+        this.sent.drain();
+        this.paused = false;
+    }
+    // Queue audio sent at or after `since` (ms) again, ahead of what is already waiting. 0 or null replays nothing.
+    requeueSince(since) {
+        const sent = this.sent.drain();
+        const again = since ? sent.filter(chunk => chunk.sentAt >= since) : [];
+        for (const chunk of [...again, ...this.pending.drain()]) this.pending.push(chunk);
     }
     async _pump() {
         if (this.sending) return;
@@ -116,6 +127,8 @@ class AudioSender {
                     this.pending.chunks.shift();
                     this.pending.bytes -= chunk.length;
                 }
+                chunk.sentAt = this.now();
+                this.sent.push(chunk);
                 if (this.onSent) this.onSent(chunk);
             }
         } finally {
@@ -124,4 +137,14 @@ class AudioSender {
     }
 }
 
-module.exports = { TARGET_RATE, BYTES_PER_SECOND, convertStereoToMono, resamplePcm16, parsePcmRate, rmsLevel, PcmRingBuffer, AudioSender };
+module.exports = {
+    TARGET_RATE,
+    BYTES_PER_SECOND,
+    RECONNECT_BUFFER_BYTES,
+    convertStereoToMono,
+    resamplePcm16,
+    parsePcmRate,
+    rmsLevel,
+    PcmRingBuffer,
+    AudioSender,
+};

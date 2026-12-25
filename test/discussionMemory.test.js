@@ -141,3 +141,64 @@ test('discussant prompt is default and includes prep materials', () => {
     assert.match(p, /PREP FACT 42/);
     assert.ok(!getSystemPrompt('discussant', '', false).includes('preparatory materials\n-----'));
 });
+
+test('F3: short check-ins are small talk, longer questions with the same opening are not', () => {
+    for (const t of [
+        'Can you hear both of us okay?',
+        'Hi Hasse, can you hear us?',
+        'So, can you hear me now?',
+        'Okay can you see my screen?',
+        'Are you still there?',
+        'Are you ready to start?',
+        'Is my audio okay?',
+        'How are you today?',
+        'Shall we begin?',
+        'Does that make sense?',
+        'Is that okay with you?',
+        'Give me a second.',
+        'Do you need a moment?',
+        'Hello?',
+    ])
+        assert.ok(!isQuestion(t), t);
+    for (const t of [
+        'Can you hear the difference between the two samples?',
+        'Can you see this working at our scale?',
+        'Does that make sense from a cost perspective?',
+        'Can you hear us okay, and what is your notice period?',
+        'Are you comfortable with on-call work?',
+        'How are you handling cold start?',
+    ])
+        assert.ok(isQuestion(t), t);
+});
+
+test('F6: short statement-form prompts are recognised', () => {
+    for (const t of ['Talk me through your ranking project.', 'Take us through the design.', "I'd love to hear about your team."])
+        assert.ok(isQuestion(t), t);
+});
+
+test('F8: suggestions are labelled as possibly not spoken in every context the model gets', () => {
+    const m = new DiscussionMemory();
+    m.addOtherPartyUtterance('What did you build?');
+    m.addAssistantAnswer('', 'I built a ranking service.');
+    m.addUserUtterance('I built a search index.');
+    assert.match(m.buildTranscript(), /\[AI answer: suggested, possibly not spoken\]: I built a ranking service\./);
+    assert.match(m.buildTranscript(), /\[User\]: I built a search index\./);
+    assert.match(m.buildReconnectContext(), /your own earlier suggestions, not statements by the user/);
+    for (let i = 0; i < 35; i++) m.addOtherPartyUtterance('filler '.repeat(40));
+    assert.match(m.buildReconnectContext({ maxChars: 12000 }), /- AI answer: suggested, possibly not spoken: I built/, 'also in the summary');
+});
+
+test('F6: getLastHeard joins the last run of turns and stops at an answer or a long gap', () => {
+    const m = new DiscussionMemory();
+    assert.equal(m.getLastHeard(), '');
+    m.addOtherPartyUtterance('Old question?');
+    m.addAssistantAnswer('', 'Old answer.');
+    m.addOtherPartyUtterance('In your last role');
+    m.addUserUtterance('Mm.');
+    m.addOtherPartyUtterance('there was a ranking project.');
+    assert.equal(m.getLastHeard(), 'In your last role there was a ranking project.');
+    m.transcript.find(e => e.text === 'In your last role').ts -= 120000;
+    assert.equal(m.getLastHeard(), 'there was a ranking project.');
+    m.addAssistantAnswer('', 'New answer.');
+    assert.equal(m.getLastHeard(), 'there was a ranking project.', 'pressing again answers the same prompt');
+});

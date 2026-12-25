@@ -53,7 +53,7 @@ test('discussant prompt keeps standing rules and the silence contract', () => {
     assert.match(p, /brackets/i);
     assert.match(p, /Example:/);
     assert.match(p, /LaTeX/);
-    assert.match(p, /2-4/);
+    assert.match(p, /at most 3 flat bullets/);
     assert.match(p, /never .*reasoning|meta-commentary/i);
     assert.match(profilePrompts.discussant.content, /user.*asking the other party/i);
 });

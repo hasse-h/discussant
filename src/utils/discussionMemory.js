@@ -6,17 +6,42 @@
 const WH_START = /^(who|what|when|where|why|how|which|whose|whom)\b/i;
 const AUX_START =
     /^(is|are|was|were|do|does|did|can|could|would|will|should|shall|may|might|have|has|had)(n't)?\s+(you|we|i|they|he|she|it|there|this|that|these|those|the|your|our|their|my|his|her|its|any|anyone|anybody|someone|somebody|everyone|everybody|people|a|an)\b/i;
-const ASK_START = /^(tell me|tell us|explain|describe|walk me|walk us|give me|talk about)\b/i;
+const ASK_START =
+    /^(please )?(tell me|tell us|explain|describe|walk me|walk us|talk me|talk us|take me|take us|run me|run us|give me|give us|talk about|let's (talk about|discuss|say)|imagine|suppose|i'd (like|love) to (hear|know|understand)|i (would|'d) be (curious|interested))\b/i;
 const LEAD_FILLER = /^(so|and|but|ok(ay)?|well|right|also|then|alright|um+|uh+|now|just)\b[\s,]*/i;
 // Whole-utterance social phrases and acknowledgments; never questions even with a trailing '?'.
 const SOCIAL =
     /^(have (a|an) (good|great|nice|lovely|wonderful|safe|fun|productive|happy)\b[^?]*|have fun\b[^?]*|have a good one|do(n't| not) worry\b[^?]*|do let me know\b[^?]*|let me know\b[^?]*|sounds (good|great|fine|perfect)|will do|can do|may ?be|is that so|is it|really|right|okay|ok|sure|cool|got it|i see|thanks?( you)?( so much)?|thank you( very much)?|you too|same to you|no worries)[\s.!?,]*$/i;
+// Short check-ins about the call itself ("Can you hear both of us okay?"). Each must match the whole clause, so
+// "Can you hear the difference between the two samples?" stays a real question.
+const OK = '(ok|okay|alright|all right|fine|good|clear|clearly|well|properly|now)';
+const CHECK_IN = new RegExp(
+    `^(${[
+        `(can|could|do|did) (you|everyone|everybody) (all |both |guys |still |also )*(hear|see|catch)( (me|us|that|this|him|her|both of us|all of us|everyone|(my|our|the) (screen|slides?|video)))?( ${OK})*`,
+        `(am i|are we) (still )?(audible|visible|muted|on mute|coming through|breaking up|${OK})( ${OK})*`,
+        `is (my|our|the) (audio|sound|mic|microphone|video|camera|connection|line|screen) (still )?(audible|visible|working|coming through|${OK})( ${OK})*`,
+        `are you (all |both |still )*(there|here|with (me|us)|ready|muted|on mute|back|comfortable|${OK})( to (start|begin|go|continue))?`,
+        `(how are you|how('s| is) it going|how are things)( doing)?( today| so far)?`,
+        `(shall|should|can|may) (we|i) (start|begin|get started|kick off|continue|move on|go on|go ahead)( now| then)?`,
+        `is (that|this|it|everything) ${OK}( (with|for) you)?`,
+        `is (this|now) (still )?a good time`,
+        `does (that|this) (make sense|work( for you)?|sound ${OK})`,
+        `(do you need|do you want|would you like) (a|some|another) (minute|moment|second|break|water|coffee|glass of water)`,
+        `(just )?(give me |give us )?(a|one|just a) (second|sec|moment|minute)( please)?`,
+        `(please )?bear with (me|us)( for)?( a (second|moment|minute))?`,
+        `hello|hi|hey`,
+    ].join('|')})[\\s.!?,]*$`,
+    'i'
+);
+const isSmallTalk = clause => SOCIAL.test(clause) || CHECK_IN.test(clause);
 
 function isQuestionClause(clause) {
     let t = clause.trim();
-    if (!t || SOCIAL.test(t)) return false;
-    if (t.includes('?')) return true;
+    if (!t || isSmallTalk(t)) return false;
+    const asked = t.includes('?');
     for (let i = 0; i < 3 && LEAD_FILLER.test(t); i++) t = t.replace(LEAD_FILLER, '');
+    if (isSmallTalk(t)) return false;
+    if (asked) return true;
     return WH_START.test(t) || AUX_START.test(t) || ASK_START.test(t);
 }
 
@@ -37,7 +62,9 @@ function firstSentence(text, max) {
     return clip(m ? m[0] : t, max);
 }
 
-const LABELS = { other_party: 'Other party', user: 'User', assistant: 'Your suggested answer' };
+// Suggestions are what the app proposed, not what the user said: the label keeps the model from quoting them as facts.
+const SUGGESTED_LABEL = 'AI answer: suggested, possibly not spoken';
+const LABELS = { other_party: 'Other party', user: 'User', assistant: SUGGESTED_LABEL };
 
 class DiscussionMemory {
     constructor() {
@@ -87,6 +114,19 @@ class DiscussionMemory {
         return this.transcript.map(e => `[${LABELS[e.speaker]}]: ${e.text}`).join('\n');
     }
 
+    // What "Answer last heard" answers: the other party's most recent run of turns, since a prompt is often split over a few.
+    getLastHeard({ maxTurns = 3, windowMs = 45000 } = {}) {
+        const heard = [];
+        for (let i = this.transcript.length - 1; i >= 0 && heard.length < maxTurns; i--) {
+            const e = this.transcript[i];
+            if (e.speaker === 'assistant' && heard.length) break;
+            if (e.speaker !== 'other_party') continue;
+            if (heard.length && heard[0].ts - e.ts > windowMs) break;
+            heard.unshift(e);
+        }
+        return heard.map(e => e.text).join(' ');
+    }
+
     getRecentQA(limit = 5) {
         return limit > 0 ? this.qa.slice(-limit) : [];
     }
@@ -95,7 +135,7 @@ class DiscussionMemory {
     _buildSummary(entries, maxChars) {
         const lines = [];
         for (const e of entries) {
-            if (e.speaker === 'assistant') lines.push(`- Answered: ${firstSentence(e.text, 160)}`);
+            if (e.speaker === 'assistant') lines.push(`- ${SUGGESTED_LABEL}: ${firstSentence(e.text, 160)}`);
             else lines.push(`- ${LABELS[e.speaker]}${isQuestion(e.text) ? ' asked' : ' said'}: ${clip(e.text, 200)}`);
         }
         let total = 0;
@@ -145,7 +185,9 @@ class DiscussionMemory {
         const { summary, recent } = this._window(maxChars, recentShare);
         this._lastSummaryLength = summary.length;
 
-        const parts = ['Session reconnected mid-meeting. Stay consistent with everything below; do not answer these past questions again.'];
+        const parts = [
+            `Session reconnected mid-meeting. Stay consistent with what was said below; do not answer these past questions again. Lines marked "suggested, possibly not spoken" are your own earlier suggestions, not statements by the user.`,
+        ];
         if (summary) parts.push(`Summary of earlier discussion:\n${summary}`);
         parts.push(`Most recent turns (verbatim):\n${recent.join('\n')}`);
         if (this.lastQuestion) parts.push(`Last question from the other party: ${clip(this.lastQuestion, 300)}`);
@@ -172,4 +214,4 @@ class DiscussionMemory {
 
 const discussionMemory = new DiscussionMemory();
 
-module.exports = { DiscussionMemory, discussionMemory, isQuestion };
+module.exports = { DiscussionMemory, discussionMemory, isQuestion, SUGGESTED_LABEL };

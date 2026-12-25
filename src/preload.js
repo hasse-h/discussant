@@ -51,6 +51,7 @@ const INVOKE_CHANNELS = new Set([
 const SEND_CHANNELS = new Set(['update-keybinds', 'log-message']);
 
 const RECEIVE_CHANNELS = new Set([
+    'audio-status',
     'chat-accessibility-status',
     'discard-response',
     'discussion-memory-update',

@@ -168,3 +168,17 @@ test('saveSession writes readable Markdown in history-md, derives title, and exp
     assert.equal(storage.deleteAllSessions(), true);
     assert.deepEqual(fs.readdirSync(storage.getHistoryMarkdownDir()).filter(f => f.endsWith('.md')), []);
 });
+
+test('F3: interrupted answers are labelled in the history Markdown', () => {
+    const id = '1734880300000';
+    storage.saveSession(id, {
+        conversationHistory: [
+            { timestamp: 1734880301000, transcription: 'Which queue?', ai_response: 'Use Kafka because', interrupted: true },
+            { timestamp: 1734880302000, transcription: 'Why?', ai_response: 'It keeps order.' },
+        ],
+    });
+    const md = fs.readFileSync(storage.getSessionMarkdownPath(id, 1734880300000), 'utf8');
+    assert.match(md, /\*\*Answer \(interrupted\):\*\*\n\nUse Kafka because/);
+    assert.match(md, /\*\*Answer:\*\*\n\nIt keeps order\./);
+    assert.equal(storage.getSession(id).conversationHistory[0].interrupted, true);
+});

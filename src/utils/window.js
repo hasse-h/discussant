@@ -7,13 +7,16 @@ const DEFAULT_MAIN_WINDOW_SIZE = { width: 1100, height: 800 };
 const MIN_WINDOW_SIZE = { width: 700, height: 320 };
 
 // Most shortcuts only fire while a Discussant window is focused (before-input-event);
-// toggleVisibility is registered as a system-wide globalShortcut so hide/unhide works from any app.
+// toggleVisibility and answerLastHeard are registered as system-wide globalShortcuts so they work from any app.
 let currentKeybinds = getDefaultKeybinds();
 let mainWindowRef = null;
-let registeredToggleShortcut = null;
+const registeredShortcuts = { toggleVisibility: null, answerLastHeard: null };
 let notifyRenderer = null;
+let onAnswerLastHeard = null; // set once there is a window to answer in
 
 const NO_GLOBAL_SHORTCUT_MESSAGE = 'The global hide shortcut is unavailable (in use by another app); the shortcut minimizes the window instead';
+const NO_GLOBAL_ANSWER_SHORTCUT_MESSAGE =
+    'The global "Answer last heard" shortcut is unavailable (in use by another app); it works only while the Whitsun window is focused';
 
 function createWindow(sendToRenderer, geminiSessionRef) {
     const mainWindow = new BrowserWindow({
@@ -39,6 +42,10 @@ function createWindow(sendToRenderer, geminiSessionRef) {
 
     mainWindowRef = mainWindow;
     notifyRenderer = sendToRenderer;
+    onAnswerLastHeard = () => {
+        const { answerLastHeard } = require('./gemini');
+        answerLastHeard().catch(error => console.error('Answer last heard failed:', error.message));
+    };
     mainWindow.on('closed', () => {
         if (mainWindowRef === mainWindow) mainWindowRef = null;
     });
@@ -68,8 +75,8 @@ function createWindow(sendToRenderer, geminiSessionRef) {
     webContents.on('before-input-event', (event, input) => {
         const action = findShortcutAction(input, currentKeybinds);
         if (!action) return;
-        // Avoid double-toggling when the global shortcut already handles toggleVisibility.
-        if (action === 'toggleVisibility' && registeredToggleShortcut) return;
+        // Avoid running an action twice when its global shortcut already handles it.
+        if (registeredShortcuts[action]) return;
         event.preventDefault();
         handleShortcutAction(action, mainWindow, sendToRenderer, geminiSessionRef);
     });
@@ -77,7 +84,8 @@ function createWindow(sendToRenderer, geminiSessionRef) {
     updateKeybinds(storage.getKeybinds());
     // The renderer is not listening yet when the shortcut is first registered, so report a failed registration once it is.
     webContents.once('did-finish-load', () => {
-        if (!registeredToggleShortcut) sendToRenderer('update-status', NO_GLOBAL_SHORTCUT_MESSAGE);
+        if (!registeredShortcuts.answerLastHeard) sendToRenderer('update-status', NO_GLOBAL_ANSWER_SHORTCUT_MESSAGE);
+        if (!registeredShortcuts.toggleVisibility) sendToRenderer('update-status', NO_GLOBAL_SHORTCUT_MESSAGE);
     });
 
     mainWindow.loadFile(path.join(__dirname, '../index.html'));
@@ -95,6 +103,7 @@ function getDefaultKeybinds() {
         scrollUp: isMac ? 'Cmd+Shift+Up' : 'Ctrl+Shift+Up',
         scrollDown: isMac ? 'Cmd+Shift+Down' : 'Ctrl+Shift+Down',
         emergencyErase: isMac ? 'Cmd+Shift+E' : 'Ctrl+Shift+E',
+        answerLastHeard: isMac ? 'Cmd+Shift+Enter' : 'Ctrl+Shift+Enter',
     };
 }
 
@@ -126,29 +135,29 @@ function toggleWindowVisibility(win = mainWindowRef, { recoverable = true } = {}
     return 'shown';
 }
 
-function registerGlobalToggleShortcut(accelerator, win = mainWindowRef, shortcutApi = globalShortcut) {
-    if (!shortcutApi || typeof shortcutApi.register !== 'function') return false;
-
-    if (registeredToggleShortcut) {
-        try {
-            shortcutApi.unregister(registeredToggleShortcut);
-        } catch (error) {
-            console.warn(`Failed to unregister previous global shortcut "${registeredToggleShortcut}":`, error.message);
-        }
-        registeredToggleShortcut = null;
+function unregisterGlobalShortcut(action, shortcutApi) {
+    const accelerator = registeredShortcuts[action];
+    registeredShortcuts[action] = null;
+    if (!accelerator || typeof shortcutApi?.unregister !== 'function') return;
+    try {
+        shortcutApi.unregister(accelerator);
+    } catch (error) {
+        console.warn(`Failed to unregister global shortcut "${accelerator}":`, error.message);
     }
+}
 
+function registerGlobalShortcut(action, accelerator, callback, shortcutApi = globalShortcut) {
+    if (!shortcutApi || typeof shortcutApi.register !== 'function') return false;
+    unregisterGlobalShortcut(action, shortcutApi);
     if (typeof accelerator !== 'string' || !isUsableAccelerator(accelerator)) return false;
 
     try {
-        const ok = shortcutApi.register(accelerator.trim(), () => {
-            toggleWindowVisibility(mainWindowRef || win);
-        });
+        const ok = shortcutApi.register(accelerator.trim(), callback);
         if (!ok) {
             console.warn(`Global shortcut "${accelerator}" could not be registered (may be in use by another app)`);
             return false;
         }
-        registeredToggleShortcut = accelerator.trim();
+        registeredShortcuts[action] = accelerator.trim();
         return true;
     } catch (error) {
         console.warn(`Invalid global shortcut "${accelerator}":`, error.message);
@@ -156,16 +165,13 @@ function registerGlobalToggleShortcut(accelerator, win = mainWindowRef, shortcut
     }
 }
 
+function registerGlobalToggleShortcut(accelerator, win = mainWindowRef, shortcutApi = globalShortcut) {
+    return registerGlobalShortcut('toggleVisibility', accelerator, () => toggleWindowVisibility(mainWindowRef || win), shortcutApi);
+}
+
 function unregisterGlobalShortcuts(shortcutApi = globalShortcut) {
     if (!shortcutApi) return;
-    if (registeredToggleShortcut && typeof shortcutApi.unregister === 'function') {
-        try {
-            shortcutApi.unregister(registeredToggleShortcut);
-        } catch (error) {
-            console.warn(`Failed to unregister global shortcut "${registeredToggleShortcut}":`, error.message);
-        }
-    }
-    registeredToggleShortcut = null;
+    for (const action of Object.keys(registeredShortcuts)) unregisterGlobalShortcut(action, shortcutApi);
     if (typeof shortcutApi.unregisterAll === 'function') {
         try {
             shortcutApi.unregisterAll();
@@ -181,12 +187,17 @@ function updateKeybinds(newKeybinds, options = {}) {
     currentKeybinds = sanitizeKeybinds(newKeybinds, getDefaultKeybinds());
 
     const shortcutApi = options.globalShortcut ?? globalShortcut;
+    const answer = options.onAnswerLastHeard ?? onAnswerLastHeard;
     const appReady = options.globalShortcut ? true : Boolean(app && typeof app.isReady === 'function' && app.isReady());
     if (appReady && shortcutApi && typeof shortcutApi.register === 'function') {
+        // Released first, so the two shortcuts can swap key combinations.
+        unregisterGlobalShortcut('answerLastHeard', shortcutApi);
         const registered = registerGlobalToggleShortcut(currentKeybinds.toggleVisibility, options.mainWindow ?? mainWindowRef, shortcutApi);
+        const answerRegistered = !answer || registerGlobalShortcut('answerLastHeard', currentKeybinds.answerLastHeard, answer, shortcutApi);
         // Later keybind changes can fail to register too; the startup case is reported from did-finish-load.
-        if (!registered && mainWindowRef && notifyRenderer) {
-            notifyRenderer('update-status', NO_GLOBAL_SHORTCUT_MESSAGE);
+        if (mainWindowRef && notifyRenderer) {
+            if (!answerRegistered) notifyRenderer('update-status', NO_GLOBAL_ANSWER_SHORTCUT_MESSAGE);
+            if (!registered) notifyRenderer('update-status', NO_GLOBAL_SHORTCUT_MESSAGE);
         }
     }
 
@@ -197,7 +208,7 @@ function handleShortcutAction(action, mainWindow, sendToRenderer, geminiSessionR
     const isMac = process.platform === 'darwin';
     switch (action) {
         case 'toggleVisibility':
-            toggleWindowVisibility(mainWindow, { recoverable: Boolean(registeredToggleShortcut) });
+            toggleWindowVisibility(mainWindow, { recoverable: Boolean(registeredShortcuts.toggleVisibility) });
             break;
         case 'nextStep':
             sendToRenderer('handle-shortcut', isMac ? 'cmd+enter' : 'ctrl+enter');
@@ -213,6 +224,9 @@ function handleShortcutAction(action, mainWindow, sendToRenderer, geminiSessionR
             break;
         case 'scrollDown':
             sendToRenderer('scroll-response-down');
+            break;
+        case 'answerLastHeard':
+            onAnswerLastHeard?.();
             break;
         case 'emergencyErase':
             confirmEmergencyErase(mainWindow, geminiSessionRef);

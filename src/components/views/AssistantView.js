@@ -45,6 +45,26 @@ export class AssistantView extends LitElement {
             background: var(--danger, #ef4444);
         }
 
+        .no-audio {
+            color: var(--danger, #ef4444);
+            font-weight: var(--font-weight-semibold);
+        }
+
+        .meter {
+            width: 48px;
+            height: 6px;
+            border-radius: 3px;
+            background: var(--bg-hover);
+            overflow: hidden;
+            flex-shrink: 0;
+        }
+
+        .meter-fill {
+            display: block;
+            height: 100%;
+            background: #22c55e;
+        }
+
         .badge {
             border: 1px solid var(--border);
             border-radius: 999px;
@@ -81,6 +101,10 @@ export class AssistantView extends LitElement {
             line-height: 1.35;
             user-select: text;
             cursor: text;
+            display: -webkit-box;
+            -webkit-box-orient: vertical;
+            -webkit-line-clamp: 2;
+            overflow: hidden;
         }
 
         /* ── Action bar ── */
@@ -130,7 +154,7 @@ export class AssistantView extends LitElement {
             font-size: var(--response-font-size, 15px);
             line-height: var(--line-height);
             background: var(--bg-app);
-            padding: var(--space-sm) var(--space-md);
+            padding: 0 var(--space-md) var(--space-sm);
             font-weight: 500;
             letter-spacing: 0.005em;
             scroll-behavior: smooth;
@@ -185,6 +209,21 @@ export class AssistantView extends LitElement {
         .response-container p {
             margin: 0.6em 0;
             color: var(--text-primary);
+        }
+
+        .response-container .headline {
+            position: sticky;
+            top: 0;
+            z-index: 1;
+            margin: 0 calc(-1 * var(--space-md));
+            padding: var(--space-sm) var(--space-md);
+            background: var(--bg-app);
+            border-bottom: 1px solid var(--border-strong);
+        }
+
+        /* The headline's own border is the first divider. */
+        .response-container .headline + hr {
+            display: none;
         }
 
         .response-container ul,
@@ -391,6 +430,7 @@ export class AssistantView extends LitElement {
         _lastQuestion: { state: true },
         _heard: { state: true },
         _copied: { state: true },
+        _audio: { state: true },
     };
 
     constructor() {
@@ -406,8 +446,7 @@ export class AssistantView extends LitElement {
         this._lastQuestion = '';
         this._heard = ''; // cascade mode: live transcript of the other party
         this._copied = false;
-        this._stickToBottom = true;
-        this._lastScrollTop = 0;
+        this._audio = null; // { state, level, reason } from the main process while a session runs
         this._loadModel();
     }
 
@@ -454,21 +493,11 @@ export class AssistantView extends LitElement {
 
     jumpToLatest() {
         if (this.responses.length === 0) return;
-        this._stickToBottom = true;
         if (this.currentResponseIndex !== this.responses.length - 1) {
             this.currentResponseIndex = this.responses.length - 1;
             this.dispatchEvent(new CustomEvent('response-index-changed', { detail: { index: this.currentResponseIndex } }));
         }
-        this.scrollToBottom();
-    }
-
-    _onScroll(e) {
-        const el = e.target;
-        const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-        // Only an upward scroll pauses auto-scroll; programmatic smooth scrolling only moves down.
-        if (el.scrollTop < this._lastScrollTop - 2 && !atBottom) this._stickToBottom = false;
-        else if (atBottom) this._stickToBottom = true;
-        this._lastScrollTop = el.scrollTop;
+        this.scrollToTop();
     }
 
     getProfileNames() {
@@ -591,6 +620,7 @@ export class AssistantView extends LitElement {
                 api.on('navigate-next-response', () => this.navigateToNextResponse()),
                 api.on('scroll-response-up', () => this.scrollResponseUp()),
                 api.on('scroll-response-down', () => this.scrollResponseDown()),
+                api.on('audio-status', (_, data) => (this._audio = data)),
                 api.on('discussion-memory-update', (_, data) => this._applyMemory(data)),
                 api.on('transcript-update', (_, data) => (this._heard = data && typeof data.text === 'string' ? data.text : '')),
             ];
@@ -637,13 +667,9 @@ export class AssistantView extends LitElement {
         }
     }
 
-    scrollToBottom() {
-        setTimeout(() => {
-            const container = this.shadowRoot.querySelector('.response-container');
-            if (container) {
-                container.scrollTop = container.scrollHeight;
-            }
-        }, 0);
+    scrollToTop() {
+        const container = this.shadowRoot.querySelector('#responseContainer');
+        if (container) container.scrollTo({ top: 0, behavior: 'instant' }); // the CSS smooth scroll would lag behind the stream
     }
 
     firstUpdated() {
@@ -654,16 +680,9 @@ export class AssistantView extends LitElement {
     updated(changedProperties) {
         super.updated(changedProperties);
         if (changedProperties.has('responses') || changedProperties.has('currentResponseIndex')) {
-            const indexChanged = changedProperties.has('currentResponseIndex');
             this.updateResponseContent();
-            const container = this.shadowRoot.querySelector('#responseContainer');
-            const onLatest = this.currentResponseIndex === this.responses.length - 1;
-            if (container && indexChanged && !onLatest) {
-                container.scrollTop = 0;
-                this._lastScrollTop = 0;
-            } else if (onLatest && this._stickToBottom) {
-                this.scrollToBottom();
-            }
+            // Every answer starts at its headline and stays where the reader is; streaming never scrolls it away.
+            if (changedProperties.has('currentResponseIndex')) this.scrollToTop();
         }
     }
 
@@ -673,21 +692,54 @@ export class AssistantView extends LitElement {
             const currentResponse = this.getCurrentResponse();
             const renderedResponse = this.renderMarkdown(currentResponse);
             container.innerHTML = renderedResponse;
+            this.pinHeadline(container);
             if (this.shouldAnimateResponse) {
                 this.dispatchEvent(new CustomEvent('response-animation-complete', { bubbles: true, composed: true }));
             }
         }
     }
 
+    // Gives the bold opening words their own block, which CSS keeps at the top while the rest scrolls.
+    pinHeadline(container) {
+        const first = container.firstElementChild;
+        if (!first) return;
+        if (/^H[1-6]$/.test(first.tagName)) return first.classList.add('headline');
+        const strong = first.firstChild;
+        if (first.tagName !== 'P' || strong?.nodeName !== 'STRONG') return;
+        // A short bold word ("**Yes**, because ...") is only the start of its sentence: pin the paragraph, do not split it.
+        // A long paragraph is not pinned: it would cover the answer.
+        if (strong.textContent.trim().split(/\s+/).length < 4) {
+            if (first.textContent.length <= 240) first.classList.add('headline');
+            return;
+        }
+        const headline = document.createElement('p');
+        headline.className = 'headline';
+        headline.appendChild(strong);
+        container.insertBefore(headline, first);
+        if (!first.textContent.trim()) first.remove();
+    }
+
+    _renderAudioMeter() {
+        if (!this._audio || this._audio.state === 'idle') return '';
+        const percent = Math.round(this._audio.level * 100);
+        return html`
+            <span class="meter" role="meter" aria-label="Input level" aria-valuemin="0" aria-valuemax="100" aria-valuenow=${percent} title="Input level">
+                <span class="meter-fill" style="width: ${percent}%"></span>
+            </span>
+        `;
+    }
+
     _renderStatusBar() {
         const status = (this.statusText || '').toLowerCase();
-        const isErr = status.includes('error');
+        const noAudio = this._audio?.state === 'lost';
+        const isErr = noAudio || status.includes('error');
         const isLive = !isErr && (status.includes('live') || status.includes('listening'));
-        const label = isErr ? 'Error' : status.includes('live') ? 'Live' : this.statusText || 'Connecting';
+        const label = noAudio ? 'No audio' : isErr ? 'Error' : status.includes('live') ? 'Live' : this.statusText || 'Connecting';
         return html`
             <div class="status-bar" role="status" aria-live="polite">
                 <span class="live-dot ${isLive ? 'on' : isErr ? 'err' : ''}"></span>
-                <span>${label}</span>
+                <span class=${noAudio ? 'no-audio' : ''} title=${noAudio ? this._audio.reason : ''}>${label}</span>
+                ${this._renderAudioMeter()}
                 ${this._model ? html`<span class="badge" title="Active model">${this._model}</span>` : ''}
                 <span class="spacer"></span>
                 <span title="Turns kept in discussion memory">Memory: ${this._memoryTurns === null ? '–' : `${this._memoryTurns} turns`}</span>
@@ -743,13 +795,13 @@ export class AssistantView extends LitElement {
                                             : 'They asked'
                                   }
                               </div>
-                              <div class="question-text">${questionText}</div>
+                              <div class="question-text" title=${questionText}>${questionText}</div>
                           </div>
                       `
                     : ''
             }
 
-            <div class="response-container" id="responseContainer" @scroll=${this._onScroll}></div>
+            <div class="response-container" id="responseContainer"></div>
 
             <div class="action-bar">
                 <button class="action-btn" @click=${this._copyAnswer} ?disabled=${!hasResponse} title="Copy answer">
