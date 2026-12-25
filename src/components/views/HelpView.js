@@ -133,6 +133,7 @@ export class HelpView extends LitElement {
             nextResponse: isMac ? 'Cmd+]' : 'Ctrl+]',
             scrollUp: isMac ? 'Cmd+Shift+Up' : 'Ctrl+Shift+Up',
             scrollDown: isMac ? 'Cmd+Shift+Down' : 'Ctrl+Shift+Down',
+            answerLastHeard: isMac ? 'Cmd+Shift+Enter' : 'Ctrl+Shift+Enter',
         };
     }
 
@@ -152,6 +153,7 @@ export class HelpView extends LitElement {
             ['Next Response', this.keybinds.nextResponse],
             ['Scroll Response Up', this.keybinds.scrollUp],
             ['Scroll Response Down', this.keybinds.scrollDown],
+            ['Answer Last Heard', this.keybinds.answerLastHeard],
         ];
 
         return html`
