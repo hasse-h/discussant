@@ -493,3 +493,167 @@ test('B3: typed questions tell the model to always answer', () => {
     const heard = buildCascadeRequest({ model: 'm', systemPrompt: 's', transcript: '', question: 'q?' });
     assert.doesNotMatch(heard.contents[0].parts[0].text, /never reply with/);
 });
+
+// ---- review findings: side remarks, maths, statement prompts, split questions ----
+
+const { isRequest, isMathsQuestion, thinkingLevelFor } = require('../src/utils/vertexCascade');
+const promptOf = req => req.contents[0].parts[0].text;
+
+function concurrentDeps(chunksFor) {
+    const f = fakeDeps({ chunksFor });
+    f.interrupted = [];
+    f.deps.saveInterrupted = (q, a) => f.interrupted.push([q, a]);
+    f.shown = () => f.sent.filter(([ch]) => ch === 'new-response' || ch === 'update-response').map(([, t]) => t);
+    return f;
+}
+
+test('F3: a check-in starts no request and leaves the streaming answer alone', async () => {
+    const f = concurrentDeps(() => [part('A1 '), part('A2 '), part('A3')]);
+    const c = createCascade(f.deps);
+    const first = c.answer('Why Redis?');
+    await sleep(8);
+    c.batcher.push('Can you hear both of us okay?');
+    assert.equal((await first).text, 'A1 A2 A3');
+    assert.equal(f.requests.length, 1);
+    assert.deepEqual(f.interrupted, []);
+    assert.deepEqual(f.saved, [['Can you hear both of us okay?', ''], ['Why Redis?', 'A1 A2 A3']]);
+});
+
+test('F3: a remark the model stays silent on never cancels or hides the streaming answer', async () => {
+    const f = concurrentDeps(req => (promptOf(req).includes('first?</latest') ? [part('A1 '), part('A2 '), part('A3 '), part('A4')] : [part('[NO_'), part('RESPONSE]')]));
+    const c = createCascade(f.deps);
+    const first = c.answer('first?');
+    await sleep(8);
+    const second = await c.answer('a long remark that asks nothing at all of anybody', { decide: true });
+    assert.equal(second.success, true);
+    assert.equal((await first).text, 'A1 A2 A3 A4');
+    assert.deepEqual(f.shown(), ['A1 ', 'A1 A2 ', 'A1 A2 A3 ', 'A1 A2 A3 A4']);
+    assert.deepEqual(f.interrupted, []);
+});
+
+test('F3: the old answer streams on until the new one has text, then is kept as interrupted', async () => {
+    const f = concurrentDeps(req => (promptOf(req).includes('first?</latest') ? 'abcdefgh'.split('').map(x => part(`${x}${x} `)) : [part('thinking', true), part('thinking', true), part('B')]));
+    const c = createCascade(f.deps);
+    const first = c.answer('first?');
+    await sleep(8);
+    await c.answer('second?');
+    assert.equal((await first).superseded, true);
+    const partial = f.shown().at(-2);
+    assert.ok(partial.length > 3, 'kept streaming while the new request was thinking');
+    assert.equal(f.shown().at(-1), 'B');
+    assert.deepEqual(f.interrupted, [['first?', partial.trim()]]);
+    assert.deepEqual(f.saved, [['second?', 'B']]);
+});
+
+test('F3: closing the session keeps the partial answer, and the question of an answer that never started', async () => {
+    const f = concurrentDeps(req => (promptOf(req).includes('first?</latest') ? [part('Half an answer '), part('x'), part('y')] : [part('t', true), part('t', true), part('t', true)]));
+    const c = createCascade(f.deps);
+    c.answer('first?');
+    await sleep(8);
+    c.answer('second?');
+    c.stop();
+    assert.deepEqual(f.interrupted, [['first?', 'Half an answer'], ['second?', '']]);
+    await sleep(40);
+    assert.equal(f.interrupted.length, 2, 'recorded once');
+    assert.deepEqual(f.saved, []);
+});
+
+test('F3: a stream that breaks off is saved as interrupted', async () => {
+    const { deps, saved } = fakeStreamDeps([[part('We can start '), new Error('stream reset')]]);
+    const interrupted = [];
+    await createCascade({ ...deps, saveInterrupted: (q, a) => interrupted.push([q, a]) }).answer('When?');
+    assert.deepEqual(interrupted, [['When?', 'We can start']]);
+    assert.deepEqual(saved, []);
+});
+
+test('F4: maths questions are recognised without catching everyday words', () => {
+    for (const t of [
+        'How does the variance of IPS grow as the propensity gets small?',
+        'What is the bias when you clip the weights?',
+        'Derive the gradient of the InfoNCE loss.',
+        'How do you put net margin and returns in the ranking score?',
+        'How big a sample size do you need?',
+        'What is 0.2 * 50?',
+    ])
+        assert.ok(isMathsQuestion(t), t);
+    for (const t of ['How do you handle product variants?', 'Did you do a proof of concept?', 'Tell me about your team.', 'What are the tips for onboarding?', 'It is an integral part of the team, right?'])
+        assert.ok(!isMathsQuestion(t), t);
+});
+
+test('F4: maths raises thinking to MEDIUM, never lowers a higher choice, and asks for checked formulas', () => {
+    const maths = 'What is the variance of IPS?';
+    assert.equal(thinkingLevelFor(maths, 'gemini-helium', 'MINIMAL'), 'MEDIUM');
+    assert.equal(thinkingLevelFor(maths, 'gemini-4-neon', undefined), 'MEDIUM');
+    assert.equal(thinkingLevelFor(maths, 'gemini-helium', 'XHIGH'), 'XHIGH');
+    assert.equal(thinkingLevelFor('Why Redis?', 'gemini-helium', 'MINIMAL'), 'MINIMAL');
+    const r = buildCascadeRequest({ model: 'gemini-helium', thinkingLevel: 'MINIMAL', systemPrompt: 's', transcript: '', question: maths });
+    assert.equal(r.config.thinkingConfig.thinkingLevel, 'MEDIUM');
+    assert.match(promptOf(r), /check each formula/);
+    assert.doesNotMatch(promptOf(buildCascadeRequest({ model: 'm', systemPrompt: 's', transcript: '', question: 'Why Redis?' })), /check each formula/);
+});
+
+test('F6: longer turns without a question go to the model, which is told it may stay silent', async () => {
+    const statement = 'In your last role there was this ranking project with the returns data.';
+    assert.ok(shouldAnswer(statement) && !isRequest(statement));
+    const f = concurrentDeps(() => [part('**I led it.**')]);
+    const c = createCascade(f.deps);
+    c.batcher.delayMs = 1;
+    c.batcher.push(statement);
+    await sleep(40);
+    assert.match(promptOf(f.requests[0]), /This may be a statement/);
+    assert.deepEqual(f.saved, [[statement, '**I led it.**']]);
+
+    c.batcher.push('What did it cost?');
+    assert.doesNotMatch(promptOf(f.requests[1]), /This may be a statement/);
+    c.stop();
+});
+
+test('F6: "Answer last heard" answers the last turn, including words still being transcribed', async () => {
+    const f = concurrentDeps(() => [part('**Yes.**')]);
+    const c = createCascade(f.deps);
+    assert.equal((await c.answerLastHeard()).success, false);
+    assert.ok(f.sent.some(([ch, t]) => ch === 'update-status' && t === 'Nothing heard yet to answer'));
+
+    c.batcher.delayMs = 20;
+    c.batcher.push('Your ranking project');
+    assert.equal((await c.answerLastHeard(' sounded big.')).success, true);
+    assert.equal(f.requests.length, 1);
+    assert.match(promptOf(f.requests[0]), /<latest_utterance>Your ranking project sounded big\.<\/latest_utterance>/);
+    assert.match(promptOf(f.requests[0]), /Always answer it, even if it is phrased as a statement/);
+    await sleep(40);
+    assert.equal(f.requests.length, 1, 'the pending turn is not answered a second time');
+});
+
+test('F7: the batcher does not cut a turn while more words are arriving', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const turns = [];
+    const b = new TurnBatcher(x => turns.push(x));
+    b.push('How would you handle');
+    t.mock.timers.tick(600);
+    b.extend(); // the next words are being transcribed
+    t.mock.timers.tick(1500);
+    assert.deepEqual(turns, []);
+    b.push('late events?');
+    assert.deepEqual(turns, ['How would you handle late events?']);
+});
+
+test('F7: a held turn survives a session change and is joined with the rest', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const turns = [];
+    const b = new TurnBatcher(x => turns.push(x));
+    b.push('How would you');
+    b.hold();
+    b.push('handle late');
+    t.mock.timers.tick(20000); // a slow reconnect
+    assert.deepEqual(turns, []);
+    b.release();
+    t.mock.timers.tick(2000);
+    b.push('events?');
+    assert.deepEqual(turns, ['How would you handle late events?']);
+
+    b.push('We use Kafka');
+    b.hold();
+    b.release();
+    t.mock.timers.tick(2500);
+    assert.equal(turns.at(-1), 'We use Kafka', 'nothing more came: the turn still ends');
+});
