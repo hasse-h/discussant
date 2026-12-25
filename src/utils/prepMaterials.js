@@ -152,7 +152,8 @@ async function extractText(filePath, ext) {
         case 'pdf': {
             // lib path: the package index runs a debug self-test when required without a parent module
             const pdfParse = require('pdf-parse/lib/pdf-parse.js');
-            const result = await pdfParse(fs.readFileSync(filePath));
+            // Copied out of Node's shared buffer pool: pdf.js ignores byteOffset, so a small pooled file reads as garbage.
+            const result = await pdfParse(new Uint8Array(fs.readFileSync(filePath)));
             return result.text;
         }
         case 'docx': {
