@@ -2,6 +2,25 @@ const fs = require('fs');
 const { FusesPlugin } = require('@electron-forge/plugin-fuses');
 const { FuseV1Options, FuseVersion } = require('@electron/fuses');
 
+const { execFileSync } = require('child_process');
+const path = require('path');
+
+// Local builds are ad-hoc signed by default, and their designated requirement is the cdhash, which changes on every
+// build, so macOS forgets the privacy permissions (Accessibility, microphone, screen recording) after each rebuild.
+// Re-sign the packaged app with a stable identity so the requirement stays the same: DISCUSSANT_SIGN_IDENTITY if set,
+// otherwise the self-signed "Whitsun Local Signing" certificate in the login keychain when it exists.
+const LOCAL_SIGN_IDENTITY = 'Whitsun Local Signing';
+
+function findLocalSignIdentity() {
+    if (process.env.DISCUSSANT_SIGN_IDENTITY) return null; // forge already signs with that identity
+    try {
+        const ids = execFileSync('security', ['find-identity', '-v', '-p', 'codesigning'], { encoding: 'utf8' });
+        return ids.includes(`"${LOCAL_SIGN_IDENTITY}"`) ? LOCAL_SIGN_IDENTITY : null;
+    } catch {
+        return null;
+    }
+}
+
 const extraResource = ['./src/assets/SystemAudioDump'];
 if (fs.existsSync('./src/assets/MeetingChatReader')) {
     extraResource.push('./src/assets/MeetingChatReader');
@@ -48,6 +67,21 @@ module.exports = {
                   },
               }
             : {}),
+    },
+    hooks: {
+        postPackage: async (_forgeConfig, packageResult) => {
+            if (packageResult.platform !== 'darwin') return;
+            const identity = findLocalSignIdentity();
+            if (!identity) return;
+            for (const outputPath of packageResult.outputPaths) {
+                const appPath = path.join(outputPath, 'Whitsun.app');
+                if (!fs.existsSync(appPath)) continue;
+                // Runs after packaging is finished, so nothing changes Info.plist afterwards.
+                execFileSync('codesign', ['--force', '--deep', '--sign', identity, appPath], { stdio: 'inherit' });
+                execFileSync('codesign', ['--verify', '--deep', '--strict', appPath], { stdio: 'inherit' });
+                console.log(`Signed ${appPath} with "${identity}"`);
+            }
+        },
     },
     rebuildConfig: {},
     makers: [
