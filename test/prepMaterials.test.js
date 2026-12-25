@@ -181,6 +181,11 @@ test('IPC handlers validate input and wrap results', async () => {
     const dialog = { showOpenDialog: async () => ({ canceled: false, filePaths: [fx('notes.txt')] }) };
     prep.registerPrepIpcHandlers(ipcMain, dialog);
     assert.deepEqual(Object.keys(handlers).sort(), [
+        'my-facts:dismiss',
+        'my-facts:get',
+        'my-facts:keep',
+        'my-facts:restore-dismissed',
+        'my-facts:set-text',
         'prep:add-files',
         'prep:clear-all',
         'prep:delete-auto-prep',

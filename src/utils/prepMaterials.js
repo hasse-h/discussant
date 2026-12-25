@@ -5,7 +5,8 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { getConfigDir } = require('../storage');
-const { extractFacts, PREP_BRIEF } = require('./myFacts');
+const { PREP_BRIEF } = require('./myFacts');
+const { buildFacts } = require('./myFactsStore');
 
 const MAX_FILE_CHARS = 60000;
 const MAX_TOTAL_CHARS = 120000;
@@ -384,17 +385,23 @@ function setNotes(notes) {
     });
 }
 
-function getPrepContextForPrompt() {
-    const store = readStore();
+// Prep materials as the facts extractor and the prompt see them.
+function promptItems(store = readStore()) {
     const items = [];
     if (store.notes.trim()) items.push({ name: PREP_BRIEF, text: store.notes.trim() });
     for (const f of store.files) items.push({ name: f.name, text: f.text });
     for (const f of readAutoPrepEntries(store)) {
         if (f.enabled) items.push({ name: f.name, text: f._text });
     }
-    if (!items.length) return '';
+    return items;
+}
 
-    const facts = extractFacts(items.filter(f => !isFormulaSheet(f.name)));
+function getPrepContextForPrompt() {
+    const items = promptItems();
+    const facts = buildFacts(items.filter(f => !isFormulaSheet(f.name))).included;
+    if (!items.length && !facts.length) return '';
+
+
     const factsBlock = facts.length
         ? [
               "My facts: things the user has done or said, copied word for word from the user's own notes and past transcripts. Use these first for any question about the user's experience, and claim nothing about the user that neither they nor the materials support.",
@@ -404,7 +411,7 @@ function getPrepContextForPrompt() {
         : [];
     // Formula sheets go first, so the size limit never drops them.
     items.sort((a, b) => isFormulaSheet(b.name) - isFormulaSheet(a.name));
-    const sheetNote = isFormulaSheet(items[0].name)
+    const sheetNote = items.length && isFormulaSheet(items[0].name)
         ? ['The formula_sheet block holds formulas the user has already checked. Prefer them over your own memory and copy them exactly.', '']
         : [];
 
@@ -531,6 +538,44 @@ function registerPrepIpcHandlers(ipcMain, dialog, { getParentWindow = parentWind
         })
     );
 
+    // My Facts section
+    const myFacts = require('./myFactsStore');
+    const factsState = () => myFacts.getMyFactsState(promptItems().filter(f => !isFormulaSheet(f.name)));
+    const factText = text => {
+        if (typeof text !== 'string' || text.length > 5000) throw new Error('Expected a fact text');
+        return text;
+    };
+    ipcMain.handle('my-facts:get', wrap(() => factsState()));
+    ipcMain.handle(
+        'my-facts:set-text',
+        wrap(async text => {
+            if (typeof text !== 'string') throw new Error('Facts must be a string');
+            await myFacts.setMyFactsText(text);
+            return factsState();
+        })
+    );
+    ipcMain.handle(
+        'my-facts:dismiss',
+        wrap(async text => {
+            await myFacts.dismissExtractedFact(factText(text));
+            return factsState();
+        })
+    );
+    ipcMain.handle(
+        'my-facts:keep',
+        wrap(async text => {
+            await myFacts.keepExtractedFact(factText(text));
+            return factsState();
+        })
+    );
+    ipcMain.handle(
+        'my-facts:restore-dismissed',
+        wrap(async () => {
+            await myFacts.restoreDismissedFacts();
+            return factsState();
+        })
+    );
+
     ipcMain.handle(
         'prep:list-auto-prep',
         wrap(() => getState())
@@ -572,6 +617,7 @@ module.exports = {
     setNotes,
     getState,
     getPrepContextForPrompt,
+    promptItems,
     isInsideAppDataDir,
     registerPrepIpcHandlers,
     truncate,

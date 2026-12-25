@@ -723,7 +723,9 @@ function emitMemoryUpdate() {
 }
 
 function vertexSystemPrompt(googleSearchEnabled = false, params = vertexParams) {
-    return getSystemPrompt(params.profile, params.customPrompt, googleSearchEnabled, params.prepContext);
+    // Prep materials and My Facts are read again for every question, so edits made during a session apply from the next answer.
+    const prepContext = params && params === vertexParams ? loadPrepContext() : params.prepContext;
+    return getSystemPrompt(params.profile, params.customPrompt, googleSearchEnabled, prepContext);
 }
 
 const MIC_TRANSCRIPTION_UNAVAILABLE = 'Microphone transcription unavailable; only the other party is being transcribed';

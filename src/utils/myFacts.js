@@ -122,4 +122,4 @@ function extractFacts(items) {
     return facts;
 }
 
-module.exports = { PREP_BRIEF, extractFacts, parseTranscript, MAX_FACTS, MAX_FACTS_CHARS };
+module.exports = { PREP_BRIEF, extractFacts, parseTranscript, MAX_FACTS, MAX_FACTS_CHARS, MAX_FACT_CHARS };
