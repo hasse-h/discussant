@@ -139,9 +139,9 @@ function saveConversationTurn(transcription, aiResponse, meta = {}) {
 }
 
 // Something the other party said that got no suggested answer: kept so the history shows the whole meeting.
-function saveUnansweredTurn(transcription) {
+function saveUnansweredTurn(transcription, meta = {}) {
     if (typeof transcription !== 'string' || !transcription.trim()) return;
-    pushConversationTurn(transcription, '');
+    pushConversationTurn(transcription, '', meta);
 }
 
 function pushConversationTurn(transcription, answer, meta = {}) {
@@ -1105,9 +1105,9 @@ async function initializeVertexSessionImpl({ profile = 'discussant', customPromp
                 memory: discussionMemory,
                 send: sendToRenderer,
                 flushResponse: () => sendToRenderer.flush(),
-                saveTurn: (question, answer) => (answer ? saveConversationTurn(question, answer) : saveUnansweredTurn(question)),
+                saveTurn: (question, answer, meta) => (answer ? saveConversationTurn(question, answer, meta) : saveUnansweredTurn(question, meta)),
                 saveInterrupted: (question, partial, meta) =>
-                    partial ? saveConversationTurn(question, partial, { ...meta, interrupted: true }) : saveUnansweredTurn(question),
+                    partial ? saveConversationTurn(question, partial, { ...meta, interrupted: true }) : saveUnansweredTurn(question, meta),
                 classifyError: e => classify(e, settings),
             });
         }
@@ -1688,8 +1688,8 @@ const chatWatcher = createChatWatcher({
     },
     onMessage(msg) {
         if (!msg || !msg.text) return;
-        if (vertexCascade) {
-            vertexCascade.answer(msg.text, { source: 'chat', sender: msg.sender || '' });
+        if (cascade) {
+            cascade.answer(msg.text, { source: 'chat', sender: msg.sender || '' });
         }
     },
 });
