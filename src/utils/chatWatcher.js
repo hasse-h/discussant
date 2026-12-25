@@ -3,7 +3,25 @@ const path = require('path');
 const { execFile } = require('child_process');
 const { parseReaderOutput, createDeduplicator } = require('./chatParser');
 
-function defaultResolveReader({ isPackaged = false, resourcesPath = '', appDir = path.join(__dirname, '..') } = {}) {
+// The packaged app ships MeetingChatReader in Contents/Resources (forge extraResource). Detect that here,
+// because the watcher is created without packaging options; inside app.asar the dev paths do not exist.
+function electronPackaging() {
+    if (!process.versions.electron) return {};
+    try {
+        const { app } = require('electron');
+        if (app && app.isPackaged) return { isPackaged: true, resourcesPath: process.resourcesPath || '' };
+    } catch {
+        // Not running inside Electron's main process
+    }
+    return {};
+}
+
+function defaultResolveReader({ isPackaged, resourcesPath = '', appDir = path.join(__dirname, '..') } = {}) {
+    if (isPackaged === undefined) {
+        const detected = electronPackaging();
+        isPackaged = Boolean(detected.isPackaged);
+        resourcesPath = resourcesPath || detected.resourcesPath || '';
+    }
     const binaryPath = isPackaged
         ? path.join(resourcesPath, 'MeetingChatReader')
         : path.join(appDir, 'assets', 'MeetingChatReader');
