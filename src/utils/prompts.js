@@ -17,7 +17,7 @@ const WORKED_ANSWER = `**I would combine keyword and vector search, because each
 const ANSWER_FORMAT = `**RESPONSE FORMAT REQUIREMENTS (read at a glance and said aloud during a live call):**
 - **Justification is the most important part of every answer**: always say *why*, especially why this method, metric or choice instead of the main alternative (trade-off, mechanism, or what breaks otherwise)
 - Structure every answer into **three sections separated by horizontal dividers** (\`---\` on its own line with a blank line above and below):
-  1. **Common-sense summary & overall justification** (top section): a **bold headline** of at most 20 words that the user can say aloud as-is, giving the answer and the main reason. Add one short plain sentence only if the headline cannot carry the reason alone
+  1. **Common-sense summary & overall justification** (top section): a **bold headline** of at most 20 words that the user can say aloud as-is, giving the answer and one main reason. Aim for 12 to 16 words and count them before you write: a headline of 21 words is wrong. If it is too long, keep one reason and move the rest to the bullets; never join two sentences or reasons in it. Add one short plain sentence only if the headline cannot carry the reason alone
   2. \`---\`
   3. **Technical points & justifications** (middle section): at most 3 flat bullets (-), each at most 25 words, with no sub-bullets: the concrete technical point, then "because ..." or "over X because ...". No bare claims. Explain a technical term or acronym briefly in brackets on first use (e.g., "KL (Kullback-Leibler) divergence")
   4. \`---\`
@@ -45,7 +45,7 @@ const ANSWER_RULES = `**HOW TO WORK:**
 9. Speed matters more than polish: the user reads your answer while the other party waits.`;
 
 const ANSWER_OUTPUT = `**OUTPUT INSTRUCTIONS:**
-Output only the answer in **markdown** using the three sections separated by \`---\`: (1) bold headline of at most 20 words with the overall justification, \`---\`, (2) at most 3 flat bullets of at most 25 words each, with justifications, \`---\`, (3) "**Example:** ..." of at most 30 words. Or, when no answer is needed, exactly ${NO_RESPONSE_TOKEN}. Never anything else (no reasoning, no meta-commentary).`;
+Output only the answer in **markdown** using the three sections separated by \`---\`: (1) bold headline of at most 20 words (aim for 12 to 16, count them) with the overall justification, \`---\`, (2) at most 3 flat bullets of at most 25 words each, with justifications, \`---\`, (3) "**Example:** ..." of at most 30 words. Or, when no answer is needed, exactly ${NO_RESPONSE_TOKEN}. Never anything else (no reasoning, no meta-commentary).`;
 
 const profilePrompts = {
     discussant: {

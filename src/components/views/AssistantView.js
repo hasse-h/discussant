@@ -690,13 +690,18 @@ export class AssistantView extends LitElement {
         const container = this.shadowRoot.querySelector('#responseContainer');
         if (container) {
             const currentResponse = this.getCurrentResponse();
-            const renderedResponse = this.renderMarkdown(currentResponse);
+            const renderedResponse = this.renderMarkdown(this.limitHeadline(currentResponse));
             container.innerHTML = renderedResponse;
             this.pinHeadline(container);
             if (this.shouldAnimateResponse) {
                 this.dispatchEvent(new CustomEvent('response-animation-complete', { bubbles: true, composed: true }));
             }
         }
+    }
+
+    // Display only: history, memory and Copy keep the answer as the model wrote it.
+    limitHeadline(answer) {
+        return window.DiscussantHeadline?.hasHeadlineLimit(this.selectedProfile) ? window.DiscussantHeadline.capHeadline(answer) : answer;
     }
 
     // Gives the bold opening words their own block, which CSS keeps at the top while the rest scrolls.
@@ -732,9 +737,10 @@ export class AssistantView extends LitElement {
     _renderStatusBar() {
         const status = (this.statusText || '').toLowerCase();
         const noAudio = this._audio?.state === 'lost';
-        const isErr = noAudio || status.includes('error');
-        const isLive = !isErr && (status.includes('live') || status.includes('listening'));
-        const label = noAudio ? 'No audio' : isErr ? 'Error' : status.includes('live') ? 'Live' : this.statusText || 'Connecting';
+        const paused = this._audio?.state === 'paused';
+        const isErr = !paused && (noAudio || status.includes('error'));
+        const isLive = !isErr && !paused && (status.includes('live') || status.includes('listening'));
+        const label = paused ? this._audio.reason : noAudio ? 'No audio' : isErr ? 'Error' : status.includes('live') ? 'Live' : this.statusText || 'Connecting';
         return html`
             <div class="status-bar" role="status" aria-live="polite">
                 <span class="live-dot ${isLive ? 'on' : isErr ? 'err' : ''}"></span>

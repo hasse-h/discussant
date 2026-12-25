@@ -1,4 +1,5 @@
 // Loads the real Lit components in node with a minimal DOM stub and drives their methods directly (no rendering).
+require('./setup');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -295,4 +296,60 @@ test('F3: the history view knows which answers were interrupted', async () => {
         ],
     });
     assert.deepEqual(messages.filter(m => m.type === 'ai').map(m => m.interrupted), [true, false]);
+});
+
+test('screen lock: both status bars say "Paused, screen locked" instead of an error, and recover with the audio', async () => {
+    const { CheatingDaddyApp } = await load('app/CheatingDaddyApp.js');
+    const { AssistantView } = await load('views/AssistantView.js');
+    const text = t => (t && t.strings ? t.strings.reduce((s, part, i) => s + part + text(t.values[i]), '') : Array.isArray(t) ? t.map(text).join('') : String(t ?? ''));
+    const paused = { state: 'paused', level: 0, reason: 'Paused, screen locked' };
+    const app = instance(CheatingDaddyApp, {});
+    const view = instance(AssistantView, { statusText: 'Listening...', _memoryTurns: 0 });
+
+    app.setAudioStatus(paused);
+    assert.deepEqual([app._audioLost, app._audioPaused], [false, 'Paused, screen locked']);
+    view._audio = paused;
+    assert.match(text(view._renderStatusBar()), /Paused, screen locked/);
+    assert.doesNotMatch(text(view._renderStatusBar()), /live-dot (on|err)|No audio/);
+
+    const lost = { state: 'lost', level: 0, reason: 'Audio helper stopped' };
+    app.setAudioStatus(lost);
+    assert.deepEqual([app._audioLost, app._audioPaused], [true, '']);
+    view._audio = lost;
+    assert.match(text(view._renderStatusBar()), /No audio/);
+
+    app.setAudioStatus({ state: 'ok', level: 0.5, reason: '' });
+    assert.deepEqual([app._audioLost, app._audioPaused], [false, '']);
+    view._audio = { state: 'ok', level: 0.5, reason: '' };
+    assert.match(text(view._renderStatusBar()), /live-dot on[\s\S]*Listening/);
+});
+
+test('headline limit: the answer view shortens what it shows and leaves the stored answer alone', async () => {
+    const { AssistantView } = await load('views/AssistantView.js');
+    globalThis.DiscussantHeadline = require('../src/utils/headline');
+    const answer = `**${Array(21).fill('word').join(' ')}**\n\n---\n\n- Point`;
+    const container = { firstElementChild: null };
+    const rendered = [];
+    const view = instance(AssistantView, { responses: [answer], currentResponseIndex: 0, selectedProfile: 'discussant', renderMarkdown: md => (rendered.push(md), md) });
+    Object.defineProperty(view, 'shadowRoot', { value: { querySelector: () => container } });
+    view.updateResponseContent();
+    assert.ok(rendered[0].split('**')[1].split(/\s+/).length <= 20);
+    assert.equal(view.responses[0], answer);
+    view.selectedProfile = 'sales';
+    view.updateResponseContent();
+    assert.equal(rendered[1], answer);
+    const html = require('node:fs').readFileSync(path.join(__dirname, '..', 'src', 'index.html'), 'utf8');
+    assert.match(html, /src="utils\/headline\.js"/);
+});
+
+test('settings: "keep the display awake" is on by default and is saved', async () => {
+    const { CustomizeView } = await load('views/CustomizeView.js');
+    const saved = [];
+    globalThis.cheatingDaddy = { storage: { updatePreference: async (k, v) => saved.push([k, v]), getPreferences: async () => ({}), getKeybinds: async () => null } };
+    const view = instance(CustomizeView, { updateFontSize() {} });
+    await view._loadFromStorage();
+    assert.equal(view.preventDisplaySleep, true);
+    await view.handlePreventDisplaySleepChange({ target: { checked: false } });
+    assert.deepEqual(saved, [['preventDisplaySleep', false]]);
+    assert.equal(require('../src/storage').getPreferences().preventDisplaySleep, true);
 });

@@ -1,3 +1,4 @@
+require('./setup');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { ThinkingLevel } = require('@google/genai');
@@ -715,4 +716,121 @@ test('F3 with chat: chat waits for spoken answers, and each card is announced wi
     await Promise.all([first, chat, remark]);
     const cards = f.sent.filter(([ch]) => ch === 'question-meta' || ch === 'new-response').map(([, d]) => (typeof d === 'string' ? d : `${d.source}:${d.question}`));
     assert.deepEqual(cards, ['audio:first?', 'A', 'chat:What is the SLA?', 'C']);
+});
+
+// A cascade whose model answers are released by hand, to put spoken and chat questions in a chosen order.
+function manualCascade(extra = {}) {
+    const f = { asked: [], saved: [], sent: [], release: {} };
+    f.cascade = createCascade({
+        getClient: () => ({
+            models: {
+                generateContentStream: async req => {
+                    const q = /<(?:latest_utterance|chat_message|user_question)>(.*?)<\//.exec(req.contents[0].parts[0].text)[1];
+                    f.asked.push(q);
+                    return (async function* () {
+                        await new Promise(resolve => (f.release[q] = resolve));
+                        yield { candidates: [{ content: { parts: [{ text: `Answer to ${q}` }] } }] };
+                    })();
+                },
+            },
+        }),
+        getSettings: () => ({ cascadeModel: 'gemini-helium', thinkingLevel: 'MINIMAL' }),
+        getSystemPrompt: () => 'sys',
+        memory: new DiscussionMemory(),
+        send: (ch, data) => f.sent.push([ch, data]),
+        saveTurn: (q, a) => f.saved.push([q, a]),
+        retryDelayMs: 1,
+        ...extra,
+    });
+    f.chat = q => f.cascade.answer(q, { source: 'chat', sender: 'Bob' });
+    f.finish = async q => {
+        f.release[q]();
+        await sleep(5);
+    };
+    return f;
+}
+
+test('chat race: spoken questions go before waiting chat messages, together and in order', async () => {
+    const f = manualCascade();
+    f.chat('chat 1?');
+    f.chat('chat 2?');
+    f.cascade.answer('spoken A?');
+    f.cascade.answer('spoken B?');
+    await sleep(5);
+    assert.deepEqual(f.asked, ['chat 1?']);
+    await f.finish('chat 1?');
+    assert.deepEqual(f.asked, ['chat 1?', 'spoken A?', 'spoken B?'], 'B does not wait, so a later question cannot overtake it');
+    await f.finish('spoken A?');
+    await f.finish('spoken B?');
+    assert.equal(f.asked.at(-1), 'chat 2?');
+    await f.finish('chat 2?');
+    assert.deepEqual(f.saved.map(([q]) => q), ['chat 1?', 'spoken A?', 'spoken B?', 'chat 2?']);
+});
+
+test('chat race: a stream that hangs is given up, so it cannot block spoken questions for good', async () => {
+    const f = manualCascade({ stallMs: 20 });
+    const chat = f.chat('hangs?');
+    const spoken = f.cascade.answer('spoken?');
+    const result = await chat;
+    assert.equal(result.success, false);
+    assert.match(result.error, /stopped responding/);
+    assert.deepEqual([...new Set(f.asked.slice(0, 3))], ['hangs?'], 'each model once, no retry of a hanging one');
+    await sleep(5);
+    await f.finish('spoken?');
+    assert.equal((await spoken).success, true);
+});
+
+test('chat race: closing the session ends a hanging request at once, and nothing starts afterwards', async () => {
+    const f = manualCascade();
+    const running = f.cascade.answer('hangs?');
+    const waiting = f.chat('chat?');
+    await sleep(5);
+    f.cascade.stop();
+    assert.equal((await running).superseded, true);
+    assert.equal((await waiting).superseded, true);
+    assert.equal((await f.chat('late?')).superseded, true);
+    assert.deepEqual(f.asked, ['hangs?']);
+});
+
+test('chat race: a flood of chat messages keeps only the newest ten waiting', async t => {
+    t.mock.method(console, 'warn', () => {});
+    const f = manualCascade();
+    f.cascade.answer('spoken?');
+    const chats = Array.from({ length: 13 }, (_, i) => f.chat(`chat ${i}?`));
+    for (const dropped of await Promise.all(chats.slice(0, 3))) assert.equal(dropped.superseded, true);
+    await sleep(5);
+    await f.finish('spoken?');
+    assert.equal(f.asked.at(-1), 'chat 3?');
+    f.cascade.stop();
+});
+
+test('chat race: "Answer last heard" pressed twice behind a chat answer is queued once', async () => {
+    const f = manualCascade();
+    f.chat('chat?');
+    f.cascade.answerLastHeard('Our stack is on premises');
+    assert.equal((await f.cascade.answerLastHeard()).alreadyAnswering, true);
+    await sleep(5);
+    await f.finish('chat?');
+    await f.finish('Our stack is on premises');
+    assert.deepEqual(f.asked, ['chat?', 'Our stack is on premises']);
+});
+
+test('a failure outside the model call is shown and logged, and the queue goes on', async t => {
+    const logged = t.mock.method(console, 'error', () => {});
+    let broken = true;
+    const f = manualCascade({
+        getSystemPrompt: () => {
+            if (broken) throw new Error('prep store unreadable');
+            return 'sys';
+        },
+    });
+    f.cascade.answerInBackground('first?');
+    await sleep(5);
+    assert.equal(logged.mock.callCount(), 1);
+    assert.deepEqual(f.sent.at(-1), ['update-status', 'Answer error: prep store unreadable']);
+    broken = false;
+    f.chat('chat?');
+    await sleep(5);
+    assert.deepEqual(f.asked, ['chat?'], 'the failed request does not count as running');
+    f.cascade.stop();
 });

@@ -16,10 +16,13 @@ const fakeElectron = {
     app: { isPackaged: false, quit() {} },
 };
 let chatCallbacks = null;
+let watching = false;
+const realPlatform = process.platform;
+Object.defineProperty(process, 'platform', { value: 'darwin' });
 const fakeWatcher = {
     createChatWatcher: opts => {
         chatCallbacks = opts;
-        return { start() {}, stop() {} };
+        return { start: () => (watching = true), stop: () => (watching = false) };
     },
 };
 const origLoad = Module._load;
@@ -72,6 +75,27 @@ test('a meeting chat question is answered by the cascade and saved with its send
     gemini.closeVertexSessions();
 });
 
+test('the chat watcher runs exactly as long as the session, however the session ends', async () => {
+    const start = () => gemini.initializeVertexSession({ prepContext: '', audioMode: 'mic_only' });
+    assert.equal((await start()).success, true);
+    assert.equal(watching, true, 'also without system audio');
+    gemini.setAnswerChatQuestionsEnabled(false);
+    assert.equal(watching, false);
+    gemini.setAnswerChatQuestionsEnabled(true);
+    assert.equal(watching, true);
+    gemini.closeVertexSessions(); // what a failed reconnect, the last window closing and quitting use
+    assert.equal(watching, false);
+    gemini.setAnswerChatQuestionsEnabled(true);
+    assert.equal(watching, false, 'the setting alone starts nothing');
+
+    storage.updatePreference('vertexMode', 'live');
+    assert.equal((await start()).success, true);
+    assert.equal(watching, false, 'native live mode has nobody to answer chat');
+    gemini.closeVertexSessions();
+    storage.updatePreference('vertexMode', 'cascade');
+});
+
 test.after(() => {
+    Object.defineProperty(process, 'platform', { value: realPlatform });
     fs.rmSync(process.env.DISCUSSANT_CONFIG_DIR, { recursive: true, force: true });
 });

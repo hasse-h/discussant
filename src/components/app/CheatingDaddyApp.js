@@ -322,6 +322,7 @@ export class CheatingDaddyApp extends LitElement {
         _storageLoaded: { state: true },
         _updateAvailable: { state: true },
         _audioLost: { state: true },
+        _audioPaused: { state: true },
     };
 
     constructor() {
@@ -347,6 +348,7 @@ export class CheatingDaddyApp extends LitElement {
         this._timerInterval = null;
         this._updateAvailable = false;
         this._audioLost = false; // the main process reports that no audio arrives, whatever the status text says
+        this._audioPaused = ''; // why capture is paused ("Paused, screen locked"), or ''
         this._localVersion = '';
 
         this._loadFromStorage();
@@ -399,7 +401,7 @@ export class CheatingDaddyApp extends LitElement {
                 api.on('update-response', (_, response) => this.updateCurrentResponse(response)),
                 api.on('discard-response', () => this.discardLastResponse()),
                 api.on('update-status', (_, status) => this.setStatus(status)),
-                api.on('audio-status', (_, audio) => (this._audioLost = audio?.state === 'lost')),
+                api.on('audio-status', (_, audio) => this.setAudioStatus(audio)),
                 api.on('reconnect-failed', (_, data) => this.handleReconnectFailed(data)),
             ];
         }
@@ -446,6 +448,11 @@ export class CheatingDaddyApp extends LitElement {
         if (text.includes('Ready') || text.includes('Listening') || text.includes('Error')) {
             this._currentResponseIsComplete = true;
         }
+    }
+
+    setAudioStatus(audio) {
+        this._audioLost = audio?.state === 'lost';
+        this._audioPaused = audio?.state === 'paused' ? audio.reason : '';
     }
 
     addNewResponse(response, meta = null) {
@@ -844,8 +851,8 @@ export class CheatingDaddyApp extends LitElement {
                     ${
                         this._audioLost
                             ? html`<span class="live-bar-text no-audio">No audio</span>`
-                            : this.statusText
-                              ? html`<span class="live-bar-text">${this.statusText}</span>`
+                            : this._audioPaused || this.statusText
+                              ? html`<span class="live-bar-text">${this._audioPaused || this.statusText}</span>`
                               : ''
                     }
                     <span class="live-bar-text">${this.getElapsedTime()}</span>

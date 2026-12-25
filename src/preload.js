@@ -105,7 +105,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
         if (!wrappers.has(channel)) wrappers.set(channel, new Map());
         wrappers.get(channel).set(listener, wrapped);
         ipcRenderer.on(channel, wrapped);
-        return () => ipcRenderer.removeListener(channel, wrapped);
+        return () => {
+            ipcRenderer.removeListener(channel, wrapped);
+            // Dropping the map entry too: it would keep every closed view alive.
+            if (wrappers.get(channel).get(listener) === wrapped) wrappers.get(channel).delete(listener);
+        };
     },
     removeListener(channel, listener) {
         check(RECEIVE_CHANNELS, channel);

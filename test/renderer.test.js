@@ -244,3 +244,22 @@ test('C7: captureManualScreenshot waits for the analysis and turns an IPC failur
     await failing.sandbox.captureManualScreenshot();
     assert.deepEqual(plain(failing.responses), ['Error: ipc down']);
 });
+
+test('a session that could not be written is logged as an error, not as saved', async () => {
+    const listeners = {};
+    const logs = [];
+    const context = {
+        console: { log: (...a) => logs.push(['log', a.join(' ')]), warn() {}, error: (...a) => logs.push(['error', a.join(' ')]) },
+        document: { readyState: 'loading', querySelector: () => ({}), addEventListener() {} },
+        electronAPI: {
+            platform: 'linux',
+            on: (channel, fn) => (listeners[channel] = fn),
+            invoke: async channel => (channel === 'storage:save-session' ? { success: false, error: 'disk full' } : { success: true, data: {} }),
+        },
+    };
+    context.window = context;
+    vm.runInNewContext(source, context);
+    await listeners['save-conversation-turn']({}, { sessionId: '1', fullHistory: [] });
+    assert.ok(logs.some(([level, text]) => level === 'error' && /disk full/.test(text)));
+    assert.ok(!logs.some(([, text]) => /saved/.test(text)));
+});

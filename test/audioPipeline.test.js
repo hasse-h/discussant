@@ -125,3 +125,29 @@ test('F1: audio a dead session never reacted to is replayed before the audio wai
     sender.requeueSince(0);
     assert.equal(sender.pending.length, 0, 'nothing unheard: nothing replayed');
 });
+
+test('AudioSender reports a failing session once, keeps the audio, and reports again after a recovery', async () => {
+    let broken = true;
+    const errors = [];
+    const sent = [];
+    const session = {
+        sendRealtimeInput: async m => {
+            if (broken) throw new Error('socket gone');
+            sent.push(m);
+        },
+    };
+    const sender = new AudioSender(() => session, { onError: e => errors.push(e.message) });
+    const push = async () => {
+        sender.push(Buffer.alloc(2));
+        await new Promise(r => setImmediate(r));
+    };
+    await push();
+    await push();
+    assert.deepEqual(errors, ['socket gone']);
+    broken = false;
+    await push();
+    assert.equal(sent.length, 3);
+    broken = true;
+    await push();
+    assert.equal(errors.length, 2);
+});

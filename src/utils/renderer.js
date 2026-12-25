@@ -72,7 +72,9 @@ const storage = {
         return result.success ? result.data : null;
     },
     async saveSession(sessionId, data) {
-        return ipc.invoke('storage:save-session', sessionId, data);
+        const result = await ipc.invoke('storage:save-session', sessionId, data);
+        if (result?.success === false) throw new Error(result.error); // callers log it; "saved" must mean saved
+        return result;
     },
     async deleteSession(sessionId) {
         return ipc.invoke('storage:delete-session', sessionId);

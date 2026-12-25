@@ -29,6 +29,7 @@ const DEFAULT_PREFERENCES = {
     selectedImageQuality: 'medium',
     advancedMode: false,
     answerChatQuestions: true,
+    preventDisplaySleep: true, // keep the display awake during a live session
     audioMode: 'speaker_only',
     fontSize: 20,
     googleSearchEnabled: false,

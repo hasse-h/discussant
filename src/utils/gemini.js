@@ -13,6 +13,7 @@ const { createChatWatcher } = require('./chatWatcher');
 const { TARGET_RATE, convertStereoToMono, resamplePcm16, parsePcmRate, rmsLevel, AudioSender } = require('./audioPipeline');
 const { singleFlight, connectWithTimeout, reconnectDelay, LiveWatchdog, PauseReconnect, parseTimeLeftMs } = require('./liveSession');
 const { HelperSupervisor, AudioMonitor } = require('./audioHealth');
+const { PowerState } = require('./powerState');
 const { discussionMemory, SUGGESTED_LABEL } = require('./discussionMemory');
 const { startTransportLog, logTransportEvent, closeTransportLog } = require('./transportLogger');
 
@@ -678,7 +679,11 @@ const watchdog = new LiveWatchdog({
     },
 });
 // Primary channel: other party's audio (system audio, or the mic in mic_only mode).
-const primarySender = new AudioSender(() => usable(global.geminiSessionRef));
+const logSendError = label => error => {
+    console.error(`Sending ${label} audio failed; it is kept and sent again:`, error.message);
+    logTransportEvent('audio.send_error', { label, error: error.message });
+};
+const primarySender = new AudioSender(() => usable(global.geminiSessionRef), { onError: logSendError('primary') });
 
 const VOICED_RMS = 0.01;
 const SPEECH_PAUSE_MS = 800;
@@ -696,6 +701,23 @@ const audioMonitor = new AudioMonitor({
         if (!systemAudioProc) return;
         console.warn('SystemAudioDump is running but sends no audio; restarting it');
         systemAudioProc.kill('SIGKILL');
+    },
+});
+
+// Screen lock and sleep stop the capture helper. Restarting it then only fails, so everything waits until the screen is back.
+const powerState = new PowerState({
+    getPowerMonitor: () => require('electron').powerMonitor,
+    getPowerSaveBlocker: () => require('electron').powerSaveBlocker,
+    keepDisplayAwake: () => getPreferences().preventDisplaySleep !== false,
+    onPause: reason => {
+        logTransportEvent('capture.paused', { reason });
+        systemAudio.pause();
+        audioMonitor.pause(reason);
+    },
+    onResume: () => {
+        logTransportEvent('capture.resumed', {});
+        audioMonitor.resume();
+        systemAudio.resume();
     },
 });
 
@@ -983,7 +1005,7 @@ function connectMicSession(channel) {
 
 async function startMicChannel() {
     const channel = { ref: { current: null }, partial: '', reconnecting: false };
-    channel.sender = new AudioSender(() => usable(channel.ref));
+    channel.sender = new AudioSender(() => usable(channel.ref), { onError: logSendError('microphone') });
     micChannel = channel;
     channel.ref.current = await connectMicSession(channel);
     if (micChannel !== channel) channel.ref.current.close(); // stopped while connecting
@@ -1058,6 +1080,9 @@ function routeAudio(source, pcm16k) {
 
 // Close every Vertex socket this module owns. Safe to call repeatedly.
 function closeVertexSessions() {
+    stopChatWatcher();
+    powerState.stop();
+    systemAudio.resume(); // a pause belongs to the session that ends here
     watchdog.stop();
     audioMonitor.stop();
     scheduledReconnect.cancel();
@@ -1136,6 +1161,8 @@ async function initializeVertexSessionImpl({ profile = 'discussant', customPromp
         if (session.__closed) throw new Error('Vertex AI Live session closed during setup');
         watchdog.start();
         audioMonitor.start();
+        powerState.start();
+        startChatWatcherIfEnabled();
         emitMemoryUpdate();
         sendToRenderer('update-status', warning || (settings.mode === 'cascade' ? 'Listening...' : 'Live session connected'));
         return warning ? { success: true, warning } : { success: true };
@@ -1344,7 +1371,7 @@ function killStaleSystemAudioDump() {
 const systemAudio = new HelperSupervisor({
     launch: launchSystemAudioDump,
     onDown: ({ reason, delayMs }) => {
-        console.warn(`${reason}; restarting in ${delayMs} ms`);
+        console.warn(delayMs === null ? `${reason}; restarting when the screen is unlocked` : `${reason}; restarting in ${delayMs} ms`);
         logTransportEvent('system_audio.down', { reason, delayMs });
         audioMonitor.down(reason);
     },
@@ -1588,7 +1615,7 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
 
         if (currentProviderMode === 'vertex' && cascade) {
             discussionMemory.addUserUtterance(text.trim());
-            cascade.answer(text.trim(), { source: 'user' }); // streams via new-response/update-response
+            cascade.answerInBackground(text.trim(), { source: 'user' }); // streams via new-response/update-response
             return { success: true };
         }
 
@@ -1615,7 +1642,6 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
         if (process.platform !== 'darwin') return { success: false, error: 'macOS audio capture only available on macOS' };
         try {
             const success = await startMacOSAudioCapture();
-            startChatWatcherIfEnabled();
             return success ? { success } : { success, error: 'SystemAudioDump could not start (missing, not executable or quarantined)' };
         } catch (error) {
             console.error('Error starting macOS audio capture:', error.message);
@@ -1685,23 +1711,32 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
 
 let sessionActiveForChat = false;
 const chatWatcher = createChatWatcher({
+    isPaused: () => powerState.isPaused(),
+    onDiagnostic(problem) {
+        console.warn(`Meeting chat: ${problem.message} [${problem.reason}]`);
+        logTransportEvent('chat.reader', problem);
+    },
     onAccessibilityStatus({ trusted }) {
         sendToRenderer('chat-accessibility-status', { trusted });
     },
     onMessage(msg) {
         if (!msg || !msg.text) return;
         if (cascade) {
-            cascade.answer(msg.text, { source: 'chat', sender: msg.sender || '' });
+            logTransportEvent('chat.message', { sender: msg.sender || '', text: msg.text });
+            cascade.answerInBackground(msg.text, { source: 'chat', sender: msg.sender || '' });
         }
     },
 });
 
+// Started with the session rather than with system audio, so chat also works in mic_only mode.
 function startChatWatcherIfEnabled() {
-    sessionActiveForChat = true;
-    const prefs = getPreferences();
-    if (prefs.answerChatQuestions !== false) {
-        chatWatcher.start();
+    if (process.platform !== 'darwin') return; // the readers use macOS Accessibility
+    if (!cascade) {
+        console.warn('Meeting chat: chat questions are only answered in cascade mode [live-mode]');
+        return;
     }
+    sessionActiveForChat = true;
+    if (getPreferences().answerChatQuestions !== false) chatWatcher.start();
 }
 
 function stopChatWatcher() {
@@ -1717,7 +1752,11 @@ function setAnswerChatQuestionsEnabled(enabled) {
     }
 }
 
+// The "keep the display awake" setting changed; applies at once during a session.
+const applyDisplaySleepSetting = () => powerState.applyDisplaySetting();
+
 module.exports = {
+    applyDisplaySleepSetting,
     initializeGeminiSession,
     initializeVertexSession,
     reconnectVertex,

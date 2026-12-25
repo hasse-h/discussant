@@ -62,6 +62,7 @@ vertexAuth.createVertexGenAIClient = () => ({
     models: { generateContentStream: async () => (async function* () { yield* live.imageChunks; })() },
 });
 
+require('../src/storage').updatePreference('answerChatQuestions', false); // on a Mac the real chat reader would scan open windows
 const gemini = require('../src/utils/gemini');
 global.geminiSessionRef = { current: null };
 

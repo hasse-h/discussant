@@ -9,6 +9,8 @@ const THINKING_LEVELS = ['MINIMAL', 'LOW', 'MEDIUM', 'HIGH', 'XHIGH'];
 const END_OF_TURN_MS = 700;
 const MORE_SPEECH_MS = 2500; // wait for the rest of a turn while new words are still arriving
 const MODEL_DECIDES_WORDS = 8;
+const STALL_MS = 60000; // a stream that sends nothing for this long is dead; without a limit it would block the queue for good
+const MAX_QUEUED_CHAT = 10; // chat messages waiting for an answer; the oldest gives way
 const MAX_IN_FLIGHT = 3; // answer requests running side by side; a talkative stretch must not open one per sentence
 
 const CHALLENGE =
@@ -213,10 +215,47 @@ function modelChain(primary) {
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// Rejects when `promise` takes longer than ms, or as soon as the run is aborted (not every client honours the signal).
+function withDeadline(promise, ms, signal) {
+    let timer;
+    let onAbort;
+    const limit = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Object.assign(new Error('The answer model stopped responding'), { stalled: true })), ms);
+        timer.unref?.();
+        onAbort = () => reject(new Error('aborted'));
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+    });
+    return Promise.race([promise, limit]).finally(() => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+    });
+}
+
+// Yields the chunks of generateContentStream; each step has its own deadline.
+async function* streamWithDeadline(open, ms, signal) {
+    const stream = await withDeadline(open(), ms, signal);
+    const iterator = stream[Symbol.asyncIterator]();
+    let ended = false;
+    try {
+        while (true) {
+            const { done, value } = await withDeadline(iterator.next(), ms, signal);
+            if (done) {
+                ended = true;
+                return;
+            }
+            yield value;
+        }
+    } finally {
+        // Not awaited: return() of a stalled generator waits for the very chunk that never comes.
+        if (!ended) Promise.resolve(iterator.return?.()).catch(() => {});
+    }
+}
+
 /**
  * deps: { getClient(), getSettings() -> { cascadeModel, thinkingLevel }, getSystemPrompt(), memory,
  *         send(channel, payload), saveTurn(question, answer, meta), saveInterrupted?(question, partialAnswer, meta),
- *         classifyError?(e) -> { message }, retryDelayMs? }
+ *         classifyError?(e) -> { message }, retryDelayMs?, stallMs? }
  */
 function createCascade(deps) {
     // Answers in flight, oldest first. A new request runs beside the one on screen and replaces it only once it has
@@ -224,6 +263,9 @@ function createCascade(deps) {
     const runs = new Set();
     const queue = []; // chat and spoken/typed questions wait for each other, so neither replaces the other's answer
     const retryDelayMs = deps.retryDelayMs ?? 400;
+    const stallMs = deps.stallMs ?? STALL_MS;
+    const isChat = item => item.options.source === 'chat';
+    let stopped = false;
 
     const emitMemory = () => {
         const { cascadeModel } = deps.getSettings();
@@ -267,19 +309,41 @@ function createCascade(deps) {
     async function answer(question, options = {}) {
         const q = (question || '').trim();
         if (!q) return { success: false, error: 'Empty question' };
-        const isChat = options.source === 'chat';
-        const mustWait = [...runs].some(run => isChat || run.source === 'chat');
-        if (mustWait) return new Promise(resolve => queue.push({ question: q, options, resolve }));
-        return runAnswer(q, options);
+        if (stopped) return { success: false, superseded: true };
+        const fromChat = options.source === 'chat';
+        const mustWait = [...runs].some(run => fromChat || run.source === 'chat');
+        if (!mustWait) return runAnswer(q, options);
+        return new Promise(resolve => {
+            queue.push({ question: q, options, resolve });
+            if (queue.filter(isChat).length <= MAX_QUEUED_CHAT) return;
+            const [dropped] = queue.splice(queue.findIndex(isChat), 1);
+            console.warn('Too many chat messages are waiting for an answer; the oldest one is skipped');
+            dropped.resolve({ success: false, superseded: true });
+        });
     }
+
+    // What the other party says out loud (or the user types) goes before waiting chat messages. All of it starts together,
+    // as it would have without the chat answer in between; a later question must not overtake one still in the queue.
+    function drainQueue() {
+        if (runs.size || !queue.length) return;
+        const spoken = queue.filter(item => !isChat(item));
+        const next = spoken.length ? spoken : [queue[0]];
+        for (const item of next) queue.splice(queue.indexOf(item), 1);
+        for (const item of next) item.resolve(runAnswer(item.question, item.options));
+    }
+
+    // For callers that do not wait for the result: a failure must be visible, not an unhandled rejection.
+    const answerInBackground = (question, options) => {
+        answer(question, options).catch(error => {
+            console.error('Answering failed:', error);
+            deps.send('update-status', 'Answer error: ' + error.message);
+        });
+    };
 
     async function runAnswer(q, { source = 'other_party', sender = '', decide = false, force = false } = {}) {
         const meta = { source, sender };
         const run = { question: q, source, decide, meta, text: '', shown: false, cut: false, controller: new AbortController() };
         const superseded = { success: false, superseded: true };
-        const { cascadeModel, thinkingLevel } = deps.getSettings();
-        const transcript = deps.memory.buildTranscriptWindow ? deps.memory.buildTranscriptWindow() : deps.memory.buildTranscript();
-        const systemPrompt = deps.getSystemPrompt();
         let lastError = null;
         let usedModel = null;
         // Other-party speech that gets no suggested answer is still part of the meeting history.
@@ -292,6 +356,9 @@ function createCascade(deps) {
         }
         runs.add(run);
         try {
+            const { cascadeModel, thinkingLevel } = deps.getSettings();
+            const transcript = deps.memory.buildTranscriptWindow ? deps.memory.buildTranscriptWindow() : deps.memory.buildTranscript();
+            const systemPrompt = deps.getSystemPrompt();
             if (!decide) deps.send('update-status', 'Answering...'); // a turn that may need no answer stays quiet until it has one
             outer: for (const model of modelChain(cascadeModel)) {
                 for (let attempt = 1; attempt <= 2; attempt++) {
@@ -308,8 +375,8 @@ function createCascade(deps) {
                         abortSignal: run.controller.signal,
                     });
                     try {
-                        const stream = await deps.getClient().models.generateContentStream(request);
-                        for await (const chunk of stream) {
+                        const open = () => deps.getClient().models.generateContentStream(request);
+                        for await (const chunk of streamWithDeadline(open, stallMs, run.controller.signal)) {
                             if (run.cut) return superseded;
                             const t = chunkText(chunk);
                             if (!t) continue;
@@ -332,6 +399,7 @@ function createCascade(deps) {
                         lastError = e;
                         if (run.text) break outer; // text already received: keep it, do not restart the answer
                         if (isAuthError(e)) break outer;
+                        if (e.stalled) break; // the next model, not another long wait for this one
                         if (!isRetryable(e) || attempt === 2) break; // next model
                         await sleep(retryDelayMs);
                         if (run.cut) return superseded;
@@ -360,10 +428,7 @@ function createCascade(deps) {
             return { success: true, text: run.text, model: usedModel };
         } finally {
             runs.delete(run);
-            if (!runs.size && queue.length) {
-                const next = queue.shift();
-                next.resolve(runAnswer(next.question, next.options));
-            }
+            drainQueue();
         }
     }
 
@@ -375,7 +440,7 @@ function createCascade(deps) {
 
     const batcher = new TurnBatcher(text => {
         remember(text);
-        if (shouldAnswer(text)) answer(text, { decide: !isRequest(text) });
+        if (shouldAnswer(text)) answerInBackground(text, { decide: !isRequest(text) });
         else deps.saveTurn(text, '');
     });
 
@@ -391,15 +456,23 @@ function createCascade(deps) {
         }
         // Already being answered: pressing the shortcut again must not start over. A turn the model is still judging is forced.
         if ([...runs].some(r => heard.endsWith(r.question) && (r.shown || !r.decide))) return { success: true, alreadyAnswering: true };
+        // Waiting behind a chat answer: pressing it again must not queue it twice.
+        const waiting = queue.find(item => !isChat(item) && item.options.source !== 'user' && heard.endsWith(item.question));
+        if (waiting) {
+            waiting.options = { ...waiting.options, decide: false, force: true };
+            return { success: true, alreadyAnswering: true };
+        }
         return answer(heard, { force: true });
     }
 
     return {
         answer,
+        answerInBackground,
         answerLastHeard,
         emitMemory,
         batcher,
         stop() {
+            stopped = true;
             batcher.cancel();
             for (const { question, options, resolve } of queue.splice(0)) {
                 const source = options.source || 'other_party';

@@ -183,6 +183,7 @@ export class CustomizeView extends LitElement {
         keybinds: { type: Object },
         googleSearchEnabled: { type: Boolean },
         answerChatQuestions: { type: Boolean },
+        preventDisplaySleep: { type: Boolean },
         fontSize: { type: Number },
         theme: { type: String },
         onProfileChange: { type: Function },
@@ -208,6 +209,7 @@ export class CustomizeView extends LitElement {
         this.onLayoutModeChange = () => {};
         this.googleSearchEnabled = true;
         this.answerChatQuestions = true;
+        this.preventDisplaySleep = true;
         this.isClearing = false;
         this.isRestoring = false;
         this.clearStatusMessage = '';
@@ -228,6 +230,7 @@ export class CustomizeView extends LitElement {
             const [prefs, keybinds] = await Promise.all([cheatingDaddy.storage.getPreferences(), cheatingDaddy.storage.getKeybinds()]);
             this.googleSearchEnabled = prefs.googleSearchEnabled ?? true;
             this.answerChatQuestions = prefs.answerChatQuestions ?? true;
+            this.preventDisplaySleep = prefs.preventDisplaySleep ?? true;
             this.fontSize = Number(prefs.fontSize) > 0 ? Number(prefs.fontSize) : 20;
             this.audioMode = prefs.audioMode ?? 'speaker_only';
             this.customPrompt = prefs.customPrompt ?? '';
@@ -361,6 +364,11 @@ export class CustomizeView extends LitElement {
         await cheatingDaddy.storage.updatePreference('answerChatQuestions', this.answerChatQuestions);
     }
 
+    async handlePreventDisplaySleepChange(e) {
+        this.preventDisplaySleep = e.target.checked;
+        await cheatingDaddy.storage.updatePreference('preventDisplaySleep', this.preventDisplaySleep);
+    }
+
     async handleGoogleSearchChange(e) {
         this.googleSearchEnabled = e.target.checked;
         await cheatingDaddy.storage.updatePreference('googleSearchEnabled', this.googleSearchEnabled);
@@ -435,6 +443,7 @@ export class CustomizeView extends LitElement {
                 fontSize: 20,
                 googleSearchEnabled: false,
                 answerChatQuestions: true,
+                preventDisplaySleep: true,
                 theme: 'dark',
             };
             for (const [key, value] of Object.entries(defaults)) {
@@ -454,6 +463,7 @@ export class CustomizeView extends LitElement {
             this.fontSize = defaults.fontSize;
             this.googleSearchEnabled = defaults.googleSearchEnabled;
             this.answerChatQuestions = defaults.answerChatQuestions;
+            this.preventDisplaySleep = defaults.preventDisplaySleep;
             this.customPrompt = defaults.customPrompt;
             this.theme = defaults.theme;
 
@@ -627,6 +637,18 @@ export class CustomizeView extends LitElement {
                         <div style="font-weight:500;">Answer chat questions</div>
                         <div class="control-help" style="margin-top:2px;">
                             Whitsun reads new messages from Google Meet and Microsoft Teams chat and answers real questions live.
+                        </div>
+                    </div>
+                </label>
+            </section>
+            <section class="surface">
+                <div class="surface-title">Display</div>
+                <label class="checkbox-row" style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;">
+                    <input type="checkbox" .checked=${this.preventDisplaySleep} @change=${this.handlePreventDisplaySleepChange} />
+                    <div>
+                        <div style="font-weight:500;">Keep the display awake while listening</div>
+                        <div class="control-help" style="margin-top:2px;">
+                            System audio cannot be captured while the display sleeps or the screen is locked.
                         </div>
                     </div>
                 </label>

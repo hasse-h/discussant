@@ -11,7 +11,7 @@
         "publish": "electron-forge publish",
         "build:chat-reader": "sh scripts/build-chat-reader.sh",
         "lint": "echo \"No linting configured\"",
-        "test": "node --test test/*.test.js",
+        "test": "node --require ./test/setup.js --test test/*.test.js",
         "test:ux": "node --test --test-concurrency=1 test/e2e/*.test.js"
     },
     "keywords": [

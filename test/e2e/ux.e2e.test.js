@@ -239,8 +239,13 @@ test('F1: lost audio replaces "Listening" with a red "No audio"; the level meter
     assert.equal(await page.locator('.live-bar .no-audio').textContent(), 'No audio');
     assert.equal(await page.getByText('Listening...').count(), 0);
 
+    await toRenderer('audio-status', { state: 'paused', level: 0, reason: 'Paused, screen locked' });
+    await view.locator('.status-bar', { hasText: 'Paused, screen locked' }).waitFor();
+    assert.equal(await label.count(), 0, 'a locked screen is not an error');
+    assert.equal(await page.locator('.live-bar', { hasText: 'Paused, screen locked' }).count(), 1);
+
     await toRenderer('audio-status', { state: 'ok', level: 0.3, reason: '' });
-    await label.waitFor({ state: 'detached' });
+    await view.locator('.status-bar', { hasText: 'Listening' }).waitFor();
     await toRenderer('audio-status', { state: 'idle', level: 0, reason: '' });
     await showView('main');
     assert.deepEqual(errors, []);

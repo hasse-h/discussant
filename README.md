@@ -56,6 +56,23 @@ Requirements: Node.js 20 or newer, npm, and the [Google Cloud CLI](https://cloud
 
 5. On the home screen, add any preparation files, then press **Start Listening**.
 
+### Meeting chat
+
+On macOS, Whitsun also answers questions typed into Google Meet and Microsoft Teams chat (Settings → **Answer chat questions**). It reads the chat through Accessibility, so add Whitsun (or your terminal) under **Privacy & Security → Accessibility**. If the page is not accessible, it falls back to reading the window with OCR, which needs Screen Recording permission. Keep the chat panel open and the meeting as the selected tab.
+
+If chat questions are not picked up, build the reader and let it report what it sees in one scan:
+
+```sh
+npm run build:chat-reader
+./src/assets/MeetingChatReader --self-test
+```
+
+The report contains the chat text it read. While a session runs, the app log says why nothing was read (`Meeting chat: ... [reason]`).
+
+### Screen lock and sleep
+
+macOS stops system audio capture when the display sleeps or the screen is locked. Whitsun keeps the display awake during a session (Settings → **Keep the display awake while listening**, on by default). If you lock the screen, the status shows "Paused, screen locked", and capture starts again after the unlock.
+
 ### Other authentication modes
 
 AI Settings supports three Vertex AI auth modes:

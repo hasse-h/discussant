@@ -82,11 +82,13 @@ class PcmRingBuffer {
  * getSession() -> session with sendRealtimeInput, or null.
  */
 class AudioSender {
-    constructor(getSession, { maxBytes = RECONNECT_BUFFER_BYTES, onSent, now = Date.now } = {}) {
+    constructor(getSession, { maxBytes = RECONNECT_BUFFER_BYTES, onSent, onError = () => {}, now = Date.now } = {}) {
         this.getSession = getSession;
         this.pending = new PcmRingBuffer(maxBytes);
         this.sending = false;
         this.onSent = onSent;
+        this.onError = onError; // called once per run of failed sends, not for every chunk
+        this.failing = false;
         this.now = now;
         this.sent = new PcmRingBuffer(maxBytes); // recently sent audio, for replay when the server never reacted to it
         this.paused = false; // true while a reconnect is swapping sessions
@@ -120,9 +122,12 @@ class AudioSender {
                 const chunk = this.pending.chunks[0];
                 try {
                     await session.sendRealtimeInput({ audio: { data: chunk.toString('base64'), mimeType: `audio/pcm;rate=${TARGET_RATE}` } });
-                } catch {
+                } catch (error) {
+                    if (!this.failing) this.onError(error);
+                    this.failing = true;
                     return; // keep the chunk; replayed after reconnect
                 }
+                this.failing = false;
                 if (this.pending.chunks[0] === chunk) {
                     this.pending.chunks.shift();
                     this.pending.bytes -= chunk.length;

@@ -6,7 +6,7 @@ const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { createWindow, updateKeybinds, unregisterGlobalShortcuts, showWindow } = require('./utils/window');
-const { setupGeminiIpcHandlers, stopMacOSAudioCapture, closeVertexSessions, sendToRenderer, setAnswerChatQuestionsEnabled } = require('./utils/gemini');
+const { setupGeminiIpcHandlers, stopMacOSAudioCapture, closeVertexSessions, sendToRenderer, setAnswerChatQuestionsEnabled, applyDisplaySleepSetting } = require('./utils/gemini');
 const { setupSingleInstance, registerAppLifecycle } = require('./utils/appLifecycle');
 const storage = require('./storage');
 const { registerPrepIpcHandlers } = require('./utils/prepMaterials');
@@ -57,6 +57,11 @@ registerAppLifecycle(app, {
     unregisterShortcuts: unregisterGlobalShortcuts,
 });
 
+// storage.js logs a failed write and returns false; the renderer must not be told that it worked.
+function assertSaved(ok) {
+    if (ok === false) throw new Error('Could not write to the settings folder');
+}
+
 function setupStorageIpcHandlers() {
     // ============ CONFIG ============
     ipcMain.handle('storage:get-config', async () => {
@@ -70,7 +75,7 @@ function setupStorageIpcHandlers() {
 
     ipcMain.handle('storage:set-config', async (event, config) => {
         try {
-            storage.setConfig(config);
+            assertSaved(storage.setConfig(config));
             return { success: true };
         } catch (error) {
             console.error('Error setting config:', error);
@@ -80,7 +85,7 @@ function setupStorageIpcHandlers() {
 
     ipcMain.handle('storage:update-config', async (event, key, value) => {
         try {
-            storage.updateConfig(key, value);
+            assertSaved(storage.updateConfig(key, value));
             return { success: true };
         } catch (error) {
             console.error('Error updating config:', error);
@@ -102,7 +107,7 @@ function setupStorageIpcHandlers() {
 
     ipcMain.handle('storage:set-credentials', async (event, credentials) => {
         try {
-            storage.setCredentials(credentials); // merges, so secrets the renderer never saw are kept
+            assertSaved(storage.setCredentials(credentials)); // merges, so secrets the renderer never saw are kept
             return { success: true };
         } catch (error) {
             console.error('Error setting credentials:', error);
@@ -122,7 +127,7 @@ function setupStorageIpcHandlers() {
 
     ipcMain.handle('storage:set-preferences', async (event, preferences) => {
         try {
-            storage.setPreferences(preferences);
+            assertSaved(storage.setPreferences(preferences));
             return { success: true };
         } catch (error) {
             console.error('Error setting preferences:', error);
@@ -132,10 +137,11 @@ function setupStorageIpcHandlers() {
 
     ipcMain.handle('storage:update-preference', async (event, key, value) => {
         try {
-            storage.updatePreference(key, value);
+            assertSaved(storage.updatePreference(key, value));
             if (key === 'answerChatQuestions') {
                 setAnswerChatQuestionsEnabled(Boolean(value));
             }
+            if (key === 'preventDisplaySleep') applyDisplaySleepSetting();
             return { success: true };
         } catch (error) {
             console.error('Error updating preference:', error);
@@ -155,7 +161,7 @@ function setupStorageIpcHandlers() {
 
     ipcMain.handle('storage:set-keybinds', async (event, keybinds) => {
         try {
-            storage.setKeybinds(keybinds);
+            assertSaved(storage.setKeybinds(keybinds));
             return { success: true };
         } catch (error) {
             console.error('Error setting keybinds:', error);
@@ -184,7 +190,7 @@ function setupStorageIpcHandlers() {
 
     ipcMain.handle('storage:save-session', async (event, sessionId, data) => {
         try {
-            storage.saveSession(sessionId, data);
+            assertSaved(storage.saveSession(sessionId, data));
             return { success: true };
         } catch (error) {
             console.error('Error saving session:', error);
@@ -204,7 +210,7 @@ function setupStorageIpcHandlers() {
 
     ipcMain.handle('storage:delete-all-sessions', async () => {
         try {
-            storage.deleteAllSessions();
+            assertSaved(storage.deleteAllSessions());
             return { success: true };
         } catch (error) {
             console.error('Error deleting all sessions:', error);
