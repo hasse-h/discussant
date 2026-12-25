@@ -42,6 +42,8 @@ const DEFAULT_PREFERENCES = {
     vertexSttModel: 'gemini-transcribe-live-1',
     vertexCascadeModel: 'gemini-helium',
     vertexThinkingLevel: 'MINIMAL',
+    vertexHedgeMs: 2000, // race a faster model when no answer is visible after this long; 0 = never
+    vertexSpeculateMs: 400, // start answering after this much silence behind a complete question; 0 = wait for the end of the turn
     vertexModel: 'gemini-3.8-live', // native live mode model
     vertexAuthMode: 'adc',
     vertexServiceAccountPath: '',
@@ -547,6 +549,9 @@ function formatSessionMarkdown(sessionData) {
             }
             if (turn.ai_response) {
                 lines.push(turn.interrupted ? '**Answer (interrupted):**' : '**Answer:**', '', turn.ai_response.trim(), '');
+                if (Number.isFinite(turn.ttfwMs)) {
+                    lines.push(`_First words after ${(turn.ttfwMs / 1000).toFixed(1)}s${turn.latency?.model ? ` (${turn.latency.model})` : ''}_`, '');
+                }
             }
         }
     } else {
@@ -624,6 +629,20 @@ function saveSession(sessionId, data = {}) {
         writeTextFileAtomic(mdPath, formatSessionMarkdown(sessionData));
     }
     return jsonOk;
+}
+
+// Rewrites the answers of a saved session (a repaired diagram), keeping its dates and duration as they are.
+function updateSessionAnswers(sessionId, transform) {
+    const session = getSession(sessionId);
+    if (!session) return false;
+    const updated = {
+        ...session,
+        conversationHistory: (session.conversationHistory || []).map(t => (t.ai_response ? { ...t, ai_response: transform(t.ai_response) } : t)),
+        screenAnalysisHistory: (session.screenAnalysisHistory || []).map(e => (e.response ? { ...e, response: transform(e.response) } : e)),
+    };
+    if (!writeJsonFile(getSessionPath(sessionId), updated)) return false;
+    writeTextFileAtomic(getSessionMarkdownPath(sessionId, updated.createdAt), formatSessionMarkdown(updated));
+    return true;
 }
 
 function getSession(sessionId) {
@@ -784,6 +803,7 @@ module.exports = {
     getSessionMarkdownPath,
     formatSessionMarkdown,
     saveSession,
+    updateSessionAnswers,
     getSession,
     getAllSessions,
     deleteSession,

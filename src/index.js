@@ -6,7 +6,14 @@ const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { createWindow, updateKeybinds, unregisterGlobalShortcuts, showWindow } = require('./utils/window');
-const { setupGeminiIpcHandlers, stopMacOSAudioCapture, closeVertexSessions, sendToRenderer, setAnswerChatQuestionsEnabled, applyDisplaySleepSetting } = require('./utils/gemini');
+const {
+    setupGeminiIpcHandlers,
+    stopMacOSAudioCapture,
+    closeVertexSessions,
+    sendToRenderer,
+    setAnswerChatQuestionsEnabled,
+    applyDisplaySleepSetting,
+} = require('./utils/gemini');
 const { setupSingleInstance, registerAppLifecycle } = require('./utils/appLifecycle');
 const storage = require('./storage');
 const { registerPrepIpcHandlers } = require('./utils/prepMaterials');
@@ -14,6 +21,8 @@ const { registerPrepIpcHandlers } = require('./utils/prepMaterials');
 // Display name only. User data lives in the fixed 'discussant-config' directory (storage.js getConfigDir),
 // which does not depend on the app name, so renaming keeps existing settings, history and prep materials.
 app.setName('Whitsun');
+
+const MAX_DIAGRAM_CHARS = 50 * 1024 * 1024;
 
 const geminiSessionRef = { current: null };
 let mainWindow = null;
@@ -26,7 +35,8 @@ function createMainWindow() {
 // Two instances would share one config dir and kill each other's SystemAudioDump capture process.
 const isPrimaryInstance = setupSingleInstance(app, () => {
     if (!app.isReady()) return; // the primary is still starting; its window is about to appear
-    if (BrowserWindow.getAllWindows().length === 0) createMainWindow(); // macOS keeps the app alive without a window
+    if (BrowserWindow.getAllWindows().length === 0)
+        createMainWindow(); // macOS keeps the app alive without a window
     else showWindow(mainWindow);
 });
 
@@ -240,6 +250,27 @@ function setupStorageIpcHandlers() {
             return { success: true, data: { canceled: false, filePath: result.filePath } };
         } catch (error) {
             console.error('Error exporting session markdown:', error);
+            return { success: false, error: error.message };
+        }
+    });
+
+    // The renderer sends a finished SVG text or base64 PNG of a diagram; the user picks where it goes.
+    ipcMain.handle('diagram:save', async (event, { format, data } = {}) => {
+        try {
+            if (!['svg', 'png'].includes(format) || typeof data !== 'string' || !data || data.length > MAX_DIAGRAM_CHARS) {
+                return { success: false, error: 'Invalid diagram file' };
+            }
+            const parent = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+            const result = await dialog.showSaveDialog(...(parent && !parent.isDestroyed() ? [parent] : []), {
+                title: `Export diagram as ${format.toUpperCase()}`,
+                defaultPath: `whitsun-diagram.${format}`,
+                filters: [{ name: format.toUpperCase(), extensions: [format] }],
+            });
+            if (result.canceled || !result.filePath) return { success: true, data: { canceled: true } };
+            fs.writeFileSync(result.filePath, format === 'png' ? Buffer.from(data, 'base64') : data);
+            return { success: true, data: { canceled: false } };
+        } catch (error) {
+            console.error('Error exporting diagram:', error);
             return { success: false, error: error.message };
         }
     });

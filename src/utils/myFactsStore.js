@@ -50,7 +50,12 @@ const keyOf = text => text.toLowerCase().replace(/\s+/g, ' ').trim();
 function parseOwnFacts(text) {
     return String(text || '')
         .split('\n')
-        .map(l => l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').replace(/\s+/g, ' ').trim())
+        .map(l =>
+            l
+                .replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '')
+                .replace(/\s+/g, ' ')
+                .trim()
+        )
         .filter(Boolean);
 }
 
@@ -138,7 +143,9 @@ function restoreDismissedFacts() {
 function keepExtractedFact(text) {
     return withLock(() => {
         const stored = readMyFacts();
-        const fact = String(text ?? '').replace(/\s+/g, ' ').trim();
+        const fact = String(text ?? '')
+            .replace(/\s+/g, ' ')
+            .trim();
         if (!fact) return;
         const lines = parseOwnFacts(stored.text);
         if (lines.some(l => keyOf(l) === keyOf(fact))) return;
@@ -165,6 +172,7 @@ module.exports = {
     addAboutMeFiles,
     removeAboutMeFile,
     getAboutMeContext,
+    getAboutMeTexts,
 };
 
 // Uploaded CVs, bios and similar: parsed with the prep-materials parser (pdf, docx and so on).
@@ -197,6 +205,10 @@ function removeAboutMeFile(id) {
         stored.files = stored.files.filter(f => f.id !== id);
         writeMyFacts(stored);
     });
+}
+
+function getAboutMeTexts() {
+    return readMyFacts().files.map(({ name, text }) => ({ name, text }));
 }
 
 // Raw text of the uploaded files, labelled as the user's own background, capped at ABOUT_ME_CHARS.

@@ -1,15 +1,20 @@
 const { cleanAnswer, couldBeNoResponse, NO_RESPONSE_TOKEN } = require('./silence');
+const { STATUS, errorStatusText } = require('./answerStatus');
+const { answerLatency } = require('./answerLatency');
+const { HEDGE_MS, chunkText, isRetryable, raceModels } = require('./modelRace');
 // Vertex Frontier Cascade: streaming STT (Live API transcribe model) -> frontier answer LLM (generateContentStream).
 // Pure logic with injected I/O so it is testable without Electron or network.
 const { isQuestion } = require('./discussionMemory');
 
 const CASCADE_MODELS = ['gemini-helium', 'gemini-4-hydrogen', 'gemini-4-neon'];
+const HEDGE_ORDER = ['gemini-4-hydrogen', 'gemini-helium', 'gemini-4-neon']; // quickest first token first
 const STT_MODELS = ['gemini-transcribe-live-1', 'gemini-3.5-transcribe-live'];
 const THINKING_LEVELS = ['MINIMAL', 'LOW', 'MEDIUM', 'HIGH', 'XHIGH'];
 const END_OF_TURN_MS = 700;
 const MORE_SPEECH_MS = 2500; // wait for the rest of a turn while new words are still arriving
 const MODEL_DECIDES_WORDS = 8;
-const STALL_MS = 60000; // a stream that sends nothing for this long is dead; without a limit it would block the queue for good
+const SPECULATE_MS = 400; // silence after a complete question before its answer is started, ahead of the end of the turn
+const STILL_SPEAKING_MS = 100; // how soon to look again when words have stopped but the voice has not
 const MAX_QUEUED_CHAT = 10; // chat messages waiting for an answer; the oldest gives way
 const MAX_IN_FLIGHT = 3; // answer requests running side by side; a talkative stretch must not open one per sentence
 
@@ -34,6 +39,27 @@ function isRequest(text) {
 // Short statements and small talk only go to memory.
 function shouldAnswer(text) {
     return isRequest(text) || (text || '').trim().split(/\s+/).length >= MODEL_DECIDES_WORDS;
+}
+
+// Words a sentence does not end on: more is coming.
+const UNFINISHED =
+    /\b(a|an|the|and|or|but|so|because|if|when|while|that|which|who|whose|of|to|in|on|at|by|for|from|with|without|about|into|as|than|is|are|was|were|be|do|does|did|can|could|would|will|should|have|has|had|you|your|we|our|i|my|they|their|it|its|this|these|those|not|um+|uh+)$/i;
+const MIN_UNPUNCTUATED_WORDS = 5;
+
+// A question or request that already stands on its own, so its answer can be started before the turn is over.
+function looksComplete(text) {
+    const t = (text || '').trim();
+    if (!isRequest(t)) return false;
+    if (/[.?!]["')\]]*$/.test(t)) return !/\.\.\.$/.test(t);
+    return !/[,;:–—-]$/.test(t) && !UNFINISHED.test(t) && t.split(/\s+/).length >= MIN_UNPUNCTUATED_WORDS;
+}
+
+// The same words, whatever their case and punctuation: a final transcript often differs from the interim one only there.
+function wordsKey(text) {
+    return (text || '')
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .trim();
 }
 
 // Terms that usually mean formulas or worked numbers. A false positive only costs some thinking time.
@@ -92,6 +118,7 @@ function buildCascadeRequest({
     sender = '',
     decide = false,
     force = false,
+    cachedContent = null, // name of a context cache that already holds systemPrompt
     abortSignal,
 }) {
     let ask;
@@ -111,7 +138,10 @@ function buildCascadeRequest({
     ]
         .filter(Boolean)
         .join('\n\n');
-    const config = { systemInstruction: systemPrompt, thinkingConfig: { thinkingLevel: thinkingLevelFor(question, model, thinkingLevel) } };
+    const config = {
+        ...(cachedContent ? { cachedContent } : { systemInstruction: systemPrompt }),
+        thinkingConfig: { thinkingLevel: thinkingLevelFor(question, model, thinkingLevel) },
+    };
     if (abortSignal) config.abortSignal = abortSignal;
     return { model, contents: [{ role: 'user', parts: [{ text: prompt }] }], config };
 }
@@ -122,8 +152,10 @@ class TurnBatcher {
         this.onTurn = onTurn;
         this.delayMs = delayMs;
         this.parts = [];
+        this.interim = ''; // words of the current utterance that are not final yet
         this.timer = null;
         this.held = false; // true while the STT session is being replaced
+        this.onLive = null; // called with everything heard of the turn so far, whenever more of it arrives
     }
     _arm(ms) {
         clearTimeout(this.timer);
@@ -132,13 +164,24 @@ class TurnBatcher {
     push(text) {
         const t = (text || '').trim();
         if (!t) return;
+        this.interim = '';
         this.parts.push(t);
+        this.onLive?.(this.live());
         if (/\?["')\]]*$/.test(t)) return this.flush(); // a finished question needs no end-of-turn wait
         if (!this.held) this._arm(this.delayMs);
     }
     // More words are arriving: do not cut the turn in the middle of them.
     extend() {
         if (this.timer) this._arm(Math.max(this.delayMs, MORE_SPEECH_MS));
+    }
+    // The current utterance as far as it is transcribed; push() replaces it with the final words.
+    hear(text) {
+        this.interim = (text || '').trim();
+        this.extend();
+        this.onLive?.(this.live());
+    }
+    live() {
+        return [...this.parts, this.interim].filter(Boolean).join(' ');
     }
     // Keep a half-heard turn across a session change, then give the new session time to deliver the rest of it.
     hold() {
@@ -165,6 +208,7 @@ class TurnBatcher {
         clearTimeout(this.timer);
         this.timer = null;
         this.parts = [];
+        this.interim = '';
     }
     cancel() {
         this.clear();
@@ -180,91 +224,28 @@ function isUtteranceEnd(message) {
     );
 }
 
-function chunkText(chunk) {
-    const parts = chunk?.candidates?.[0]?.content?.parts;
-    if (!Array.isArray(parts)) return typeof chunk?.text === 'string' ? chunk.text : '';
-    return parts.map(p => (p.text && !p.thought ? p.text : '')).join('');
-}
-
-function errorStatus(e) {
-    const s = Number(e?.status ?? e?.code);
-    if (Number.isFinite(s) && s >= 100) return s;
-    const m = /\b(4\d\d|5\d\d)\b/.exec(e?.message || '');
-    return m ? Number(m[1]) : null;
-}
-
-function isRetryable(e) {
-    const s = errorStatus(e);
-    return (
-        s === 429 ||
-        (s !== null && s >= 500) ||
-        /RESOURCE_EXHAUSTED|UNAVAILABLE|INTERNAL|DEADLINE_EXCEEDED|ECONNRESET|ETIMEDOUT|fetch failed/i.test(e?.message || '')
-    );
-}
-
-// Credential problems fail the same way on every model, so failover would only add latency.
-function isAuthError(e) {
-    const s = errorStatus(e);
-    return s === 401 || s === 403 || /invalid_grant|UNAUTHENTICATED|PERMISSION_DENIED|default credentials/i.test(e?.message || '');
-}
-
 // Configured model first, then the rest of CASCADE_MODELS in order.
 function modelChain(primary) {
     return [primary, ...CASCADE_MODELS.filter(m => m !== primary)].filter(Boolean);
 }
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-
-// Rejects when `promise` takes longer than ms, or as soon as the run is aborted (not every client honours the signal).
-function withDeadline(promise, ms, signal) {
-    let timer;
-    let onAbort;
-    const limit = new Promise((_, reject) => {
-        timer = setTimeout(() => reject(Object.assign(new Error('The answer model stopped responding'), { stalled: true })), ms);
-        timer.unref?.();
-        onAbort = () => reject(new Error('aborted'));
-        if (signal.aborted) onAbort();
-        else signal.addEventListener('abort', onAbort, { once: true });
-    });
-    return Promise.race([promise, limit]).finally(() => {
-        clearTimeout(timer);
-        signal.removeEventListener('abort', onAbort);
-    });
-}
-
-// Yields the chunks of generateContentStream; each step has its own deadline.
-async function* streamWithDeadline(open, ms, signal) {
-    const stream = await withDeadline(open(), ms, signal);
-    const iterator = stream[Symbol.asyncIterator]();
-    let ended = false;
-    try {
-        while (true) {
-            const { done, value } = await withDeadline(iterator.next(), ms, signal);
-            if (done) {
-                ended = true;
-                return;
-            }
-            yield value;
-        }
-    } finally {
-        // Not awaited: return() of a stalled generator waits for the very chunk that never comes.
-        if (!ended) Promise.resolve(iterator.return?.()).catch(() => {});
-    }
-}
+// The model started beside a slow primary model.
+const hedgeModelFor = primary => HEDGE_ORDER.find(m => m !== primary);
 
 /**
- * deps: { getClient(), getSettings() -> { cascadeModel, thinkingLevel }, getSystemPrompt(), memory,
+ * deps: { getClient(), getSettings() -> { cascadeModel, thinkingLevel, hedgeMs?, speculateMs? }, getSystemPrompt(), memory,
  *         send(channel, payload), saveTurn(question, answer, meta), saveInterrupted?(question, partialAnswer, meta),
- *         classifyError?(e) -> { message }, retryDelayMs?, stallMs? }
+ *         classifyError?(e) -> { message }, logEvent?(type, data), getSpeechEnd?(lastWordsAt) -> ms, isSpeaking?(),
+ *         contextCache?: { lookup(model, text) -> name | null, reject(model, error) },
+ *         retryDelayMs?, stallMs?, answerTimeoutMs? }
  */
 function createCascade(deps) {
     // Answers in flight, oldest first. A new request runs beside the one on screen and replaces it only once it has
     // real answer text, so a side remark the model stays silent on never cancels an answer.
     const runs = new Set();
     const queue = []; // chat and spoken/typed questions wait for each other, so neither replaces the other's answer
-    const retryDelayMs = deps.retryDelayMs ?? 400;
-    const stallMs = deps.stallMs ?? STALL_MS;
     const isChat = item => item.options.source === 'chat';
+    const logEvent = (type, data) => deps.logEvent?.(type, data);
     let stopped = false;
 
     const emitMemory = () => {
@@ -272,23 +253,49 @@ function createCascade(deps) {
         deps.send('discussion-memory-update', { ...deps.memory.getStatus(), mode: 'cascade', model: cascadeModel });
     };
 
+    // What the requests in flight are doing right now; false when there are none.
+    const showProgress = () => {
+        if (!runs.size) return false;
+        deps.send('update-status', [...runs].some(r => r.shown) ? STATUS.ANSWERING : STATUS.THINKING);
+        return true;
+    };
+
+    // How a turn ended is only worth showing when no other request is still being worked on.
+    const showOutcome = text => {
+        if (!showProgress()) deps.send('update-status', text);
+    };
+
+    const logLatency = (run, outcome, extra = {}) => {
+        const latency = answerLatency(run.timing, { outcome, model: run.model, raced: run.raced, speculative: run.speculative, cached: run.cached });
+        logEvent('answer.latency', { source: run.source, question: run.question, ...run.timing, ...latency, ...extra });
+        return latency;
+    };
+
     // A partially streamed answer is already on screen, so memory and history must hold it too. cleanAnswer drops
     // silence signals and cut-off sentinel tokens ("[NO_RES"); short real answers ("No, use a queue") are kept.
-    const keepPartial = run => {
+    const keepPartial = (run, latency) => {
         const partial = run.shown ? cleanAnswer(run.text) : '';
         if (partial) {
             deps.memory.addAssistantAnswer(run.question, `${partial} [interrupted]`);
-            deps.saveInterrupted?.(run.question, partial, run.meta);
+            deps.saveInterrupted?.(run.question, partial, { ...run.meta, latency });
         }
         return partial;
     };
 
-    // Ends a run early. Everything is recorded here, synchronously, so it lands in the right session and in order.
-    const cutShort = run => {
+    const abortRun = run => {
         runs.delete(run);
         run.cut = true;
         run.controller.abort();
-        if (!keepPartial(run) && run.source === 'other_party') deps.saveInterrupted?.(run.question, '', run.meta);
+        run.commit.resolve();
+    };
+
+    // Ends a run early. Everything is recorded here, synchronously, so it lands in the right session and in order.
+    const cutShort = run => {
+        if (run === speculation) return cancelSpeculation();
+        abortRun(run);
+        run.timing.doneAt = Date.now();
+        const latency = logLatency(run, run.shown && cleanAnswer(run.text) ? 'answered' : 'skipped', { superseded: true });
+        if (!keepPartial(run, latency) && run.source === 'other_party') deps.saveInterrupted?.(run.question, '', run.meta);
     };
 
     const show = run => {
@@ -298,23 +305,26 @@ function createCascade(deps) {
             cutShort(other);
         }
         run.shown = true;
+        run.timing.firstVisibleAt = Date.now();
         // Sent with the text, not at the start: with several requests running, the next card belongs to whoever has text first.
         if (run.source === 'chat') deps.send('question-meta', { source: 'chat', sender: run.meta.sender, question: run.question });
         else if (run.source === 'other_party') deps.send('question-meta', { source: 'audio', sender: '', question: run.question });
         deps.send('new-response', run.text);
+        showProgress();
     };
 
     // source: 'other_party' (heard), 'user' (typed into the app) or 'chat' (meeting text chat).
-    // decide / force: see heardInstruction.
+    // decide / force: see heardInstruction. speechEndAt: when the other party stopped speaking.
     async function answer(question, options = {}) {
         const q = (question || '').trim();
         if (!q) return { success: false, error: 'Empty question' };
         if (stopped) return { success: false, superseded: true };
+        const timed = { receivedAt: Date.now(), ...options };
         const fromChat = options.source === 'chat';
         const mustWait = [...runs].some(run => fromChat || run.source === 'chat');
-        if (!mustWait) return runAnswer(q, options);
+        if (!mustWait) return runAnswer(q, timed);
         return new Promise(resolve => {
-            queue.push({ question: q, options, resolve });
+            queue.push({ question: q, options: timed, resolve });
             if (queue.filter(isChat).length <= MAX_QUEUED_CHAT) return;
             const [dropped] = queue.splice(queue.findIndex(isChat), 1);
             console.warn('Too many chat messages are waiting for an answer; the oldest one is skipped');
@@ -333,103 +343,205 @@ function createCascade(deps) {
     }
 
     // For callers that do not wait for the result: a failure must be visible, not an unhandled rejection.
-    const answerInBackground = (question, options) => {
-        answer(question, options).catch(error => {
+    const inBackground = result => {
+        result.catch(error => {
             console.error('Answering failed:', error);
-            deps.send('update-status', 'Answer error: ' + error.message);
+            deps.send('update-status', errorStatusText(error.message));
         });
     };
+    const answerInBackground = (question, options) => inBackground(answer(question, options));
 
-    async function runAnswer(q, { source = 'other_party', sender = '', decide = false, force = false } = {}) {
-        const meta = { source, sender };
-        const run = { question: q, source, decide, meta, text: '', shown: false, cut: false, controller: new AbortController() };
-        const superseded = { success: false, superseded: true };
-        let lastError = null;
-        let usedModel = null;
-        // Other-party speech that gets no suggested answer is still part of the meeting history.
-        const saveUnanswered = () => {
-            if (source === 'other_party') deps.saveTurn(q, '', meta);
+    function startRun(
+        question,
+        { source = 'other_party', sender = '', decide = false, force = false, speculative = false, receivedAt, speechEndAt } = {}
+    ) {
+        const run = {
+            question,
+            source,
+            decide,
+            force,
+            meta: { source, sender },
+            text: '',
+            shown: false,
+            cut: false,
+            controller: new AbortController(),
+            // A speculative run answers a turn that may still go on: nothing of it is shown or saved before the commit.
+            speculative,
+            committed: !speculative,
+            commit: Promise.withResolvers(),
+            model: null,
+            raced: false,
+            cached: false,
+            timing: {
+                receivedAt: receivedAt ?? Date.now(),
+                speechEndAt: speechEndAt ?? null,
+                requestSentAt: null,
+                firstTokenAt: null,
+                firstVisibleAt: null,
+                doneAt: null,
+            },
         };
         if (runs.size >= MAX_IN_FLIGHT) {
             const waiting = [...runs].filter(r => !r.shown);
-            cutShort(waiting.find(r => r.decide) || waiting[0]);
+            cutShort(waiting.find(r => r === speculation) || waiting.find(r => r.decide) || waiting[0]);
         }
         runs.add(run);
+        return run;
+    }
+
+    const runAnswer = (question, options) => finishRun(startRun(question, options));
+
+    async function finishRun(run) {
+        const superseded = { success: false, superseded: true };
+        const { question, source, decide, force, meta } = run;
         try {
-            const { cascadeModel, thinkingLevel } = deps.getSettings();
+            const { cascadeModel, thinkingLevel, hedgeMs = HEDGE_MS } = deps.getSettings();
             const transcript = deps.memory.buildTranscriptWindow ? deps.memory.buildTranscriptWindow() : deps.memory.buildTranscript();
             const systemPrompt = deps.getSystemPrompt();
-            if (!decide) deps.send('update-status', 'Answering...'); // a turn that may need no answer stays quiet until it has one
-            outer: for (const model of modelChain(cascadeModel)) {
-                for (let attempt = 1; attempt <= 2; attempt++) {
+            showProgress();
+            run.timing.requestSentAt = Date.now();
+            const result = await raceModels({
+                models: modelChain(cascadeModel),
+                hedgeOrder: HEDGE_ORDER,
+                buildRequest: (model, abortSignal, { useCache }) => {
+                    const cachedContent = useCache ? (deps.contextCache?.lookup(model, systemPrompt) ?? null) : null;
                     const request = buildCascadeRequest({
                         model,
                         thinkingLevel,
                         systemPrompt,
                         transcript,
-                        question: q,
+                        question,
                         source,
-                        sender,
+                        sender: meta.sender,
                         decide,
                         force,
-                        abortSignal: run.controller.signal,
+                        cachedContent,
+                        abortSignal,
                     });
-                    try {
-                        const open = () => deps.getClient().models.generateContentStream(request);
-                        for await (const chunk of streamWithDeadline(open, stallMs, run.controller.signal)) {
-                            if (run.cut) return superseded;
-                            const t = chunkText(chunk);
-                            if (!t) continue;
-                            run.text += t;
-                            if (run.shown || !couldBeNoResponse(run.text)) show(run);
-                        }
-                        if (run.cut) return superseded;
-                        // Nothing to say about a turn that may need no answer is silence, not a failure.
-                        if (!run.text.trim() && !decide) {
-                            // A blocked or empty candidate is not an answer: fall through to the next model.
-                            run.text = '';
-                            lastError = Object.assign(new Error('No answer produced'), { empty: true });
-                            break;
-                        }
-                        usedModel = model;
-                        lastError = null;
-                        break outer;
-                    } catch (e) {
-                        if (run.cut) return superseded;
-                        lastError = e;
-                        if (run.text) break outer; // text already received: keep it, do not restart the answer
-                        if (isAuthError(e)) break outer;
-                        if (e.stalled) break; // the next model, not another long wait for this one
-                        if (!isRetryable(e) || attempt === 2) break; // next model
-                        await sleep(retryDelayMs);
-                        if (run.cut) return superseded;
-                    }
-                }
-                if (model !== modelChain(cascadeModel).at(-1)) console.warn(`Cascade model ${model} failed, trying next:`, lastError?.message);
+                    return { request, cached: Boolean(cachedContent) };
+                },
+                open: request => deps.getClient().models.generateContentStream(request),
+                signal: run.controller.signal,
+                isHeld: couldBeNoResponse,
+                acceptEmpty: decide, // nothing to say about a turn that may need no answer is silence, not a failure
+                onText: text => {
+                    run.text = text;
+                    run.timing.firstTokenAt ??= Date.now();
+                    if (run.committed) show(run);
+                },
+                onCacheRejected: (model, error) => deps.contextCache?.reject(model, error),
+                hedgeMs,
+                stallMs: deps.stallMs,
+                answerTimeoutMs: deps.answerTimeoutMs,
+                retryDelayMs: deps.retryDelayMs,
+            });
+            if (run.cut) return superseded;
+            const { error, text, model, raced, cached, firstTokenAt } = result;
+            Object.assign(run, { text, model, raced, cached });
+            run.timing.firstTokenAt = firstTokenAt;
+            if (!run.committed) {
+                // A failed head start is forgotten; the finished turn makes its own request.
+                if (error) cancelSpeculation();
+                else await run.commit.promise;
+                if (run.cut) return superseded;
             }
-            const answerText = cleanAnswer(run.text);
-            if (!lastError && answerText && !run.shown) show(run); // a short answer that looked like a silence signal until it ended
-            if (lastError) {
-                if (!keepPartial(run)) saveUnanswered();
-                emitMemory();
-                const message = lastError.empty ? lastError.message : deps.classifyError ? deps.classifyError(lastError).message : lastError.message;
-                deps.send('update-status', 'Answer error: ' + message);
-                return { success: false, error: message };
-            }
-            deps.flushResponse?.(); // a short answer still held by the silence gate is shown now
-            if (answerText) {
-                deps.memory.addAssistantAnswer(q, answerText);
-                deps.saveTurn(q, answerText, meta);
-            } else {
-                saveUnanswered();
-            }
-            emitMemory();
-            if (!decide || run.shown) deps.send('update-status', runs.size > 1 ? 'Answering...' : 'Listening...');
-            return { success: true, text: run.text, model: usedModel };
+            return settle(run, error);
+        } catch (error) {
+            if (run !== speculation) throw error;
+            cancelSpeculation();
+            return superseded;
         } finally {
             runs.delete(run);
             drainQueue();
         }
+    }
+
+    // The model is done (or has failed) and the turn is over: show, remember, save and report the result.
+    function settle(run, error) {
+        const { source, meta } = run;
+        // Other-party speech that gets no suggested answer is still part of the meeting history.
+        const saveUnanswered = () => {
+            if (source === 'other_party') deps.saveTurn(run.question, '', meta);
+        };
+        const answerText = cleanAnswer(run.text);
+        if (!error && answerText && !run.shown) show(run); // a short answer that looked like a silence signal until it ended
+        run.timing.doneAt = Date.now();
+        if (error) {
+            const message = error.empty || error.stalled || !deps.classifyError ? error.message : deps.classifyError(error).message;
+            const latency = logLatency(run, error.stalled ? 'timeout' : 'error', { error: message });
+            if (!keepPartial(run, latency)) saveUnanswered();
+            emitMemory();
+            runs.delete(run);
+            showOutcome(error.stalled ? STATUS.TIMEOUT : errorStatusText(message));
+            return { success: false, error: message };
+        }
+        deps.flushResponse?.(); // a short answer still held by the silence gate is shown now
+        const latency = logLatency(run, answerText ? 'answered' : 'skipped');
+        if (answerText) {
+            deps.memory.addAssistantAnswer(run.question, answerText);
+            deps.saveTurn(run.question, answerText, { ...meta, latency });
+        } else {
+            saveUnanswered();
+        }
+        emitMemory();
+        runs.delete(run);
+        showOutcome(answerText ? STATUS.LISTENING : STATUS.SKIPPED);
+        return { success: true, text: run.text, model: run.model };
+    }
+
+    // ---- Speculative start: while the other party pauses after a complete question, its answer is already requested ----
+
+    let speculation = null; // the run for what has been heard so far, until the turn ends
+    let speculateTimer = null;
+    let heardKey = ''; // words of the current turn so far
+    let lastWordsAt = 0;
+
+    function speculateAfter(ms, text) {
+        clearTimeout(speculateTimer);
+        speculateTimer = setTimeout(() => speculate(text), ms);
+        speculateTimer.unref?.();
+    }
+
+    function speculate(text) {
+        if (stopped || speculation || batcher.held) return;
+        if (deps.isSpeaking?.()) return speculateAfter(STILL_SPEAKING_MS, text); // the transcript lags behind the voice
+        // A head start never waits in the queue and never pushes out a real request.
+        if (queue.length || runs.size >= MAX_IN_FLIGHT || [...runs].some(r => r.source === 'chat')) return;
+        speculation = startRun(text, { speculative: true });
+        inBackground(finishRun(speculation));
+    }
+
+    function cancelSpeculation() {
+        const run = speculation;
+        if (!run) return;
+        speculation = null;
+        abortRun(run);
+        logEvent('answer.speculation_cancelled', { question: run.question });
+        showOutcome(STATUS.LISTENING);
+    }
+
+    // The turn ended with exactly the words the head start was made for: from here on it is a normal answer.
+    function commitSpeculation(text, speechEndAt) {
+        const run = speculation;
+        speculation = null;
+        run.question = text;
+        run.timing.speechEndAt = speechEndAt;
+        run.committed = true;
+        if (run.text && !couldBeNoResponse(run.text)) show(run);
+        run.commit.resolve();
+    }
+
+    const matchesSpeculation = text => speculation && wordsKey(speculation.question) === wordsKey(text);
+
+    function onLiveWords(text) {
+        const key = wordsKey(text);
+        if (key === heardKey) return; // the same words again, or only new punctuation
+        heardKey = key;
+        lastWordsAt = Date.now();
+        clearTimeout(speculateTimer);
+        if (speculation && !matchesSpeculation(text)) cancelSpeculation(); // the speaker went on
+        const { speculateMs = SPECULATE_MS } = deps.getSettings();
+        if (speculateMs > 0 && looksComplete(text)) speculateAfter(speculateMs, text);
     }
 
     const remember = text => {
@@ -438,17 +550,48 @@ function createCascade(deps) {
         emitMemory();
     };
 
+    const endOfHeardTurn = () => {
+        clearTimeout(speculateTimer);
+        heardKey = '';
+        return deps.getSpeechEnd?.(lastWordsAt) ?? lastWordsAt;
+    };
+
+    // Small talk and short statements are settled here, without asking the model.
+    const skipLocally = (text, speechEndAt) => {
+        deps.saveTurn(text, '');
+        const now = Date.now();
+        logEvent('answer.latency', {
+            source: 'other_party',
+            question: text,
+            speechEndAt,
+            ...answerLatency({ speechEndAt, doneAt: now }, { outcome: 'skipped' }),
+        });
+        showOutcome(STATUS.SKIPPED);
+    };
+
     const batcher = new TurnBatcher(text => {
+        const speechEndAt = endOfHeardTurn();
+        const headStart = matchesSpeculation(text);
+        if (!headStart) cancelSpeculation();
         remember(text);
-        if (shouldAnswer(text)) answerInBackground(text, { decide: !isRequest(text) });
-        else deps.saveTurn(text, '');
+        if (headStart) commitSpeculation(text, speechEndAt);
+        else if (shouldAnswer(text)) answerInBackground(text, { decide: !isRequest(text), speechEndAt });
+        else skipLocally(text, speechEndAt);
     });
+    batcher.onLive = onLiveWords;
 
     // The "Answer last heard" shortcut. `partial` is speech that has not reached the end of an utterance yet.
     async function answerLastHeard(partial = '') {
         const live = [batcher.pending(), partial.trim()].filter(Boolean).join(' ');
+        if (speculation && !live) return { success: true, alreadyAnswering: true }; // its turn is about to end
         batcher.clear();
+        const speechEndAt = live ? endOfHeardTurn() : undefined;
         if (live) remember(live);
+        if (matchesSpeculation(live)) {
+            commitSpeculation(live, speechEndAt);
+            return { success: true, alreadyAnswering: true };
+        }
+        cancelSpeculation();
         const heard = deps.memory.getLastHeard();
         if (!heard) {
             deps.send('update-status', 'Nothing heard yet to answer');
@@ -473,12 +616,14 @@ function createCascade(deps) {
         batcher,
         stop() {
             stopped = true;
+            clearTimeout(speculateTimer);
             batcher.cancel();
             for (const { question, options, resolve } of queue.splice(0)) {
                 const source = options.source || 'other_party';
                 if (source === 'other_party') deps.saveInterrupted?.(question, '', { source, sender: '' });
                 resolve({ success: false, superseded: true });
             }
+            cancelSpeculation();
             for (const run of [...runs]) cutShort(run);
         },
     };
@@ -488,19 +633,23 @@ module.exports = {
     isUtteranceEnd,
     chunkText,
     CASCADE_MODELS,
+    HEDGE_ORDER,
     STT_MODELS,
     THINKING_LEVELS,
     END_OF_TURN_MS,
+    SPECULATE_MS,
     defaultThinkingLevel,
     resolveThinkingLevel,
     shouldAnswer,
     isRequest,
+    looksComplete,
     isMathsQuestion,
     thinkingLevelFor,
     buildCascadeRequest,
     escapeTagged,
     isRetryable,
     modelChain,
+    hedgeModelFor,
     TurnBatcher,
     createCascade,
 };

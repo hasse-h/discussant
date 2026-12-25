@@ -6,12 +6,36 @@ const path = require('path');
 const { spawn, execFileSync } = require('child_process');
 const { saveDebugAudio } = require('../audioUtils');
 const { getSystemPrompt } = require('./prompts');
-const { getApiKey, getGroqApiKey, incrementCharUsage, getConfig, getPreferences, getCredentials, getConfigDir } = require('../storage');
+const {
+    getApiKey,
+    getGroqApiKey,
+    incrementCharUsage,
+    getConfig,
+    getPreferences,
+    getCredentials,
+    getConfigDir,
+    updateSessionAnswers,
+} = require('../storage');
 const { detectGcloudDefaults, checkVertexAuthStatus, classifyVertexError, createVertexGenAIClient, resolveVertexConfig } = require('./vertexAuth');
-const { createCascade, isUtteranceEnd, resolveThinkingLevel, chunkText: cascadeChunkText } = require('./vertexCascade');
+const { createCascade, isUtteranceEnd, resolveThinkingLevel, hedgeModelFor, chunkText: cascadeChunkText } = require('./vertexCascade');
+const { createStatusGate } = require('./answerStatus');
+const { createContextCache } = require('./contextCache');
+const { createConnectionWarmer } = require('./warmConnection');
+const { extractSttGlossary, createNameCorrector } = require('./sttGlossary');
+const { MAX_FIX_CHARS, applyDiagramFixes } = require('./diagrams');
+const { repairDiagram } = require('./diagramRepair');
 const { createChatWatcher } = require('./chatWatcher');
 const { TARGET_RATE, convertStereoToMono, resamplePcm16, parsePcmRate, rmsLevel, AudioSender } = require('./audioPipeline');
-const { singleFlight, connectWithTimeout, reconnectDelay, LiveWatchdog, PauseReconnect, parseTimeLeftMs } = require('./liveSession');
+const {
+    buildSttConfig,
+    connectWithVocabulary,
+    singleFlight,
+    connectWithTimeout,
+    reconnectDelay,
+    LiveWatchdog,
+    PauseReconnect,
+    parseTimeLeftMs,
+} = require('./liveSession');
 const { HelperSupervisor, AudioMonitor } = require('./audioHealth');
 const { PowerState } = require('./powerState');
 const { discussionMemory, SUGGESTED_LABEL } = require('./discussionMemory');
@@ -32,6 +56,7 @@ let currentProfile = null;
 let currentCustomPrompt = null;
 let isInitializingSession = false;
 let currentSystemPrompt = null;
+let diagramFixes = new Map(); // broken -> repaired Mermaid source of this session, also for answers that are saved later
 
 function formatSpeakerResults(results) {
     let text = '';
@@ -70,8 +95,9 @@ function rawSendToRenderer(channel, data) {
 }
 
 // Answers are gated so a [NO_RESPONSE] silence signal (or leaked meta-commentary) never
-// flashes in the UI or replaces the previous answer.
-const sendToRenderer = createResponseGate(rawSendToRenderer);
+// flashes in the UI or replaces the previous answer. Passing statuses ("Skipped") return to "Listening..." by themselves.
+const statusGate = createStatusGate(rawSendToRenderer);
+const sendToRenderer = createResponseGate(statusGate);
 
 // Build context message for session restoration
 function buildContextMessage() {
@@ -93,6 +119,7 @@ function initializeNewSession(profile = null, customPrompt = null) {
     groqRequestStartedForTurn = false;
     conversationHistory = [];
     screenAnalysisHistory = [];
+    diagramFixes = new Map();
     groqConversationHistory = [];
     currentProfile = profile;
     currentCustomPrompt = customPrompt;
@@ -104,10 +131,7 @@ function initializeNewSession(profile = null, customPrompt = null) {
         try {
             const { getState } = require('./prepMaterials');
             const prepState = getState();
-            prepFiles = [
-                ...(prepState.files || []).map(f => f.name),
-                ...(prepState.autoPrep || []).filter(f => f.enabled).map(f => f.name),
-            ];
+            prepFiles = [...(prepState.files || []).map(f => f.name), ...(prepState.autoPrep || []).filter(f => f.enabled).map(f => f.name)];
         } catch {
             // ignore if prep materials are unavailable
         }
@@ -153,10 +177,11 @@ function pushConversationTurn(transcription, answer, meta = {}) {
     const conversationTurn = {
         timestamp: Date.now(),
         transcription: transcription.trim(),
-        ai_response: answer,
+        ai_response: applyDiagramFixes(answer, diagramFixes),
         source: meta?.source === 'chat' ? 'chat' : meta?.source === 'user' ? 'user' : 'audio',
         ...(meta?.sender ? { sender: meta.sender } : {}),
         ...(meta?.interrupted ? { interrupted: true } : {}),
+        ...(meta?.latency ? { ttfwMs: meta.latency.ttfwMs, latency: meta.latency } : {}),
     };
 
     // "Answer last heard" answers a turn that was already saved without an answer: keep one entry for it.
@@ -180,7 +205,7 @@ function saveScreenAnalysis(prompt, response, model) {
     const analysisEntry = {
         timestamp: Date.now(),
         prompt: prompt,
-        response: response.trim(),
+        response: applyDiagramFixes(response.trim(), diagramFixes),
         model: model,
     };
 
@@ -194,6 +219,21 @@ function saveScreenAnalysis(prompt, response, model) {
         profile: currentProfile,
         customPrompt: currentCustomPrompt,
     });
+}
+
+// The renderer repaired a diagram: keep the version that works in the session it belongs to.
+function storeDiagramFix({ sessionId, broken, fixed } = {}) {
+    const valid = text => typeof text === 'string' && text.trim() && text.length <= MAX_FIX_CHARS;
+    if (!valid(broken) || !valid(fixed)) return { success: false, error: 'Invalid diagram' };
+    const id = String(sessionId ?? currentSessionId ?? '');
+    if (!/^\d+$/.test(id)) return { success: false, error: 'No session' };
+    if (id === currentSessionId) {
+        diagramFixes.set(broken, fixed);
+        for (const turn of conversationHistory) turn.ai_response = applyDiagramFixes(turn.ai_response, diagramFixes);
+        for (const entry of screenAnalysisHistory) entry.response = applyDiagramFixes(entry.response, diagramFixes);
+    }
+    updateSessionAnswers(id, answer => applyDiagramFixes(answer, new Map([[broken, fixed]]))); // false while the answer is not saved yet
+    return { success: true };
 }
 
 function getCurrentSessionData() {
@@ -661,6 +701,11 @@ const FATAL_AUTH_KINDS = new Set(['auth_expired', 'no_credentials', 'unauthentic
 let vertexParams = null; // { mode, profile, customPrompt, language, prepContext, modality, audioMode }
 let cascade = null; // cascade mode: STT session feeds this answerer
 let sttPartial = ''; // cascade mode: current not-yet-finished utterance
+let answerClient = null; // cascade mode: one client for all answers, so its token and connection stay warm
+let contextCache = null;
+let connectionWarmer = null;
+let sttVocabulary = []; // names and terms from My Facts and the prep materials
+let correctNames = text => text;
 let vertexResumeHandle = null;
 let vertexReconnecting = false;
 const newVertexTurn = () => ({ heard: '', answer: '', typed: '', interrupted: false });
@@ -687,10 +732,13 @@ const primarySender = new AudioSender(() => usable(global.geminiSessionRef), { o
 
 const VOICED_RMS = 0.01;
 const SPEECH_PAUSE_MS = 800;
+const SPEAKING_MS = 300; // audible within this time: the other party is still talking
 const OLD_SESSION_SETTLE_MS = 1000; // time the old session gets to transcribe the last words when speech is cut
 // The server announces the end of a session (GoAway) well ahead: switch sessions between sentences, not inside one.
 const scheduledReconnect = new PauseReconnect({
-    isPaused: () => Date.now() - lastVoicedAt >= SPEECH_PAUSE_MS && (cascade ? !sttPartial.trim() : !vertexTurn.heard.trim() && !vertexTurn.answer),
+    isPaused: () =>
+        Date.now() - lastVoicedAt >= SPEECH_PAUSE_MS &&
+        (cascade ? !sttPartial.trim() && !cascade.batcher.interim : !vertexTurn.heard.trim() && !vertexTurn.answer),
     reconnect: () => reconnectVertex('goAway'),
 });
 
@@ -730,6 +778,18 @@ function loadPrepContext() {
     }
 }
 
+// Read once per session: a reconnect must not change what the recogniser listens for.
+function loadGlossary() {
+    let sources = {};
+    try {
+        sources = require('./prepMaterials').getGlossarySources();
+    } catch (e) {
+        console.error('Reading names for speech recognition failed:', e.message);
+    }
+    sttVocabulary = extractSttGlossary(sources);
+    correctNames = createNameCorrector(sttVocabulary);
+}
+
 function getVertexSettings() {
     return resolveVertexConfig({ ...getPreferences(), vertexAccessToken: getCredentials().vertexAccessToken || '' });
 }
@@ -762,11 +822,23 @@ function resolveAudioMode(explicit, preference) {
 
 const cancelledError = () => Object.assign(new Error('Session start was cancelled'), { cancelled: true });
 
+// The utterance in progress, as final words or else as far as it was transcribed.
+function takeHeard() {
+    const heard = correctNames(sttPartial.trim() || cascade.batcher.interim);
+    sttPartial = '';
+    return heard;
+}
+
+// Speech ended when the voice did; the words arrive later. Without a usable voice level the last words have to do.
+const MAX_WORD_LAG_MS = 3000;
+function speechEndedAt(lastWordsAt) {
+    return lastVoicedAt && lastVoicedAt < lastWordsAt && lastWordsAt - lastVoicedAt < MAX_WORD_LAG_MS ? lastVoicedAt : lastWordsAt;
+}
+
 // Commit the current turn (heard speech + streamed answer) into memory and history.
 function commitVertexTurn({ interrupted = vertexTurn.interrupted } = {}) {
     if (cascade) {
-        cascade.batcher.push(sttPartial);
-        sttPartial = '';
+        cascade.batcher.push(takeHeard());
         cascade.batcher.flush();
         return;
     }
@@ -790,8 +862,7 @@ function commitVertexTurn({ interrupted = vertexTurn.interrupted } = {}) {
 // Give the new session the rest of a half-heard question; the fragments are joined into one turn.
 function carryHalfHeardTurn() {
     if (!cascade) return; // native Live keeps it in vertexTurn.heard
-    cascade.batcher.push(sttPartial);
-    sttPartial = '';
+    cascade.batcher.push(takeHeard());
 }
 
 function handleVertexMessage(message) {
@@ -806,18 +877,14 @@ function handleVertexMessage(message) {
 
     if (cascade) {
         const tr = sc?.inputTranscription;
-        if (tr?.text) {
-            sttPartial += tr.text;
-            cascade.batcher.extend();
-        }
-        if (tr?.text || tr?.finished) {
-            const live = [cascade.batcher.pending(), sttPartial.trim()].filter(Boolean).join(' ');
+        const interim = sc?.interimInputTranscription?.text;
+        if (tr?.text) sttPartial += tr.text;
+        if (tr?.text || (interim && !sttPartial.trim())) {
+            cascade.batcher.hear(correctNames(sttPartial.trim() || interim));
+            const live = cascade.batcher.live();
             if (live) sendToRenderer('transcript-update', { text: live, final: false });
         }
-        if (isUtteranceEnd(message) && sttPartial.trim()) {
-            cascade.batcher.push(sttPartial);
-            sttPartial = '';
-        }
+        if (isUtteranceEnd(message) && sttPartial.trim()) cascade.batcher.push(takeHeard());
         if (message.goAway) scheduledReconnect.schedule(parseTimeLeftMs(message.goAway.timeLeft));
         return; // the STT model's own output is never shown as an answer
     } else if (sc?.inputTranscription?.text) vertexTurn.heard += sc.inputTranscription.text;
@@ -883,27 +950,28 @@ function openLive(client, { model, config, label, ref, onmessage, onUnexpectedCl
     return connectWithTimeout(connecting);
 }
 
-const sttConfig = (handle = null) => ({
-    responseModalities: [Modality.TEXT],
-    inputAudioTranscription: {}, // no languageCodes = automatic language detection
-    sessionResumption: handle ? { handle } : {},
-});
+const logVocabularyRefused = e => {
+    console.warn('Speech recognition runs without name hints:', e.message);
+    logTransportEvent('vertex.stt.vocabulary_refused', { error: e.message });
+};
 
 // Cascade stage 1: transcription-only Live session; answers come from the cascade LLM instead.
 function connectSttSession({ useResumeHandle = false } = {}) {
     const settings = getVertexSettings();
     const client = createVertexGenAIClient({ ...settings, location: settings.sttLocation });
-    return openLive(client, {
-        model: settings.sttModel,
-        config: sttConfig(useResumeHandle ? vertexResumeHandle : null),
-        label: 'vertex.stt',
-        ref: global.geminiSessionRef,
-        onmessage: handleVertexMessage,
-        onUnexpectedClose: e => {
-            console.log('Vertex STT closed unexpectedly:', e?.reason);
-            if (vertexParams) reconnectVertex('close');
-        },
-    });
+    const connect = vocabulary =>
+        openLive(client, {
+            model: settings.sttModel,
+            config: buildSttConfig({ handle: useResumeHandle ? vertexResumeHandle : null, vocabulary }),
+            label: 'vertex.stt',
+            ref: global.geminiSessionRef,
+            onmessage: handleVertexMessage,
+            onUnexpectedClose: e => {
+                console.log('Vertex STT closed unexpectedly:', e?.reason);
+                if (vertexParams) reconnectVertex('close');
+            },
+        });
+    return connectWithVocabulary(connect, sttVocabulary, logVocabularyRefused);
 }
 
 async function connectVertexSession({ isReconnect = false, useResumeHandle = false } = {}) {
@@ -984,7 +1052,7 @@ function handleMicMessage(message) {
     const tr = message.serverContent?.inputTranscription;
     if (tr?.text) micChannel.partial += tr.text;
     if (isUtteranceEnd(message) && micChannel.partial.trim()) {
-        discussionMemory.addUserUtterance(micChannel.partial.trim());
+        discussionMemory.addUserUtterance(correctNames(micChannel.partial.trim()));
         micChannel.partial = '';
         emitMemoryUpdate();
     }
@@ -993,14 +1061,16 @@ function handleMicMessage(message) {
 function connectMicSession(channel) {
     const settings = getVertexSettings();
     const client = createVertexGenAIClient({ ...settings, location: settings.sttLocation });
-    return openLive(client, {
-        model: settings.sttModel,
-        config: sttConfig(),
-        label: 'vertex.mic',
-        ref: channel.ref,
-        onmessage: handleMicMessage,
-        onUnexpectedClose: () => reconnectMic(channel),
-    });
+    const connect = vocabulary =>
+        openLive(client, {
+            model: settings.sttModel,
+            config: buildSttConfig({ vocabulary }),
+            label: 'vertex.mic',
+            ref: channel.ref,
+            onmessage: handleMicMessage,
+            onUnexpectedClose: () => reconnectMic(channel),
+        });
+    return connectWithVocabulary(connect, sttVocabulary, logVocabularyRefused);
 }
 
 async function startMicChannel() {
@@ -1088,6 +1158,12 @@ function closeVertexSessions() {
     scheduledReconnect.cancel();
     if (cascade) cascade.stop();
     cascade = null;
+    connectionWarmer?.stop();
+    connectionWarmer = null;
+    contextCache?.close();
+    contextCache = null;
+    answerClient = null;
+    statusGate.cancel();
     vertexParams = null; // stops reconnects
     stopMicChannel();
     primarySender.clear();
@@ -1121,12 +1197,22 @@ async function initializeVertexSessionImpl({ profile = 'discussant', customPromp
         vertexTurn = newVertexTurn();
         sttPartial = '';
         lastVoicedAt = 0;
+        loadGlossary();
         discussionMemory.reset();
         initializeNewSession(profile, customPrompt);
         if (settings.mode === 'cascade') {
             const llm = createVertexGenAIClient(settings); // answer LLM uses vertexLocation (global/us)
+            answerClient = llm;
+            contextCache = createContextCache({ getClient: () => llm, log: logTransportEvent });
+            connectionWarmer = createConnectionWarmer({ getClient: () => llm, model: settings.cascadeModel });
+            connectionWarmer.start(); // not awaited: it must not delay the start of listening
+            for (const model of [settings.cascadeModel, hedgeModelFor(settings.cascadeModel)]) contextCache.lookup(model, vertexSystemPrompt());
             cascade = createCascade({
                 getClient: () => llm,
+                contextCache,
+                logEvent: logTransportEvent,
+                getSpeechEnd: speechEndedAt,
+                isSpeaking: () => Date.now() - lastVoicedAt < SPEAKING_MS,
                 getSettings: getVertexSettings,
                 getSystemPrompt: () => vertexSystemPrompt(),
                 memory: discussionMemory,
@@ -1634,6 +1720,31 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
             return { success: true };
         } catch (error) {
             console.error('Error sending text:', error.message);
+            return { success: false, error: error.message };
+        }
+    });
+
+    // A diagram in an answer did not parse: ask the model once for a corrected version.
+    ipcMain.handle('diagram:repair', async (event, payload) => {
+        const settings = getVertexSettings();
+        try {
+            const client = answerClient || createVertexGenAIClient(settings);
+            const result = await repairDiagram({ client, model: settings.cascadeModel, payload });
+            logTransportEvent('diagram.repair', { success: result.success, parserMessage: String(payload?.error ?? '').slice(0, 500) });
+            return result;
+        } catch (error) {
+            const message = classify(error, settings).message;
+            console.error('Repairing a diagram failed:', message);
+            logTransportEvent('diagram.repair', { success: false, error: message });
+            return { success: false, error: message };
+        }
+    });
+
+    ipcMain.handle('diagram:store-fix', async (event, payload) => {
+        try {
+            return storeDiagramFix(payload || {});
+        } catch (error) {
+            console.error('Saving a repaired diagram failed:', error.message);
             return { success: false, error: error.message };
         }
     });

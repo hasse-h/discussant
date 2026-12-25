@@ -3,6 +3,9 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const INVOKE_CHANNELS = new Set([
     'close-session',
+    'diagram:repair',
+    'diagram:save',
+    'diagram:store-fix',
     'discussion-memory:clear',
     'discussion-memory:get',
     'get-app-version',

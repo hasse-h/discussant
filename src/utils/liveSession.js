@@ -40,6 +40,36 @@ function connectWithTimeout(connectPromise, timeoutMs = 15000) {
     return Promise.race([connectPromise, timeout]).finally(() => clearTimeout(timer));
 }
 
+// Setup of the transcription-only session. customVocabulary is the documented hint field for speech recognition;
+// a transcribe model takes no systemInstruction, so names must not be sent there.
+function buildSttConfig({ handle = null, vocabulary = [] } = {}) {
+    return {
+        responseModalities: ['TEXT'],
+        inputAudioTranscription: vocabulary.length ? { customVocabulary: vocabulary } : {}, // no languageCodes = automatic language detection
+        sessionResumption: handle ? { handle } : {},
+    };
+}
+
+// The server closes the socket before setupComplete when it does not know a setup field or its value.
+function isSetupRejected(e) {
+    return /\(code 100[78]\)|INVALID_ARGUMENT|invalid (argument|json|value)|unknown name|custom_?vocabulary/i.test(e?.message || '');
+}
+
+// Transcription must work without its hints: when a server refuses them, connect again without, and leave them out from then on.
+let vocabularyRefused = false;
+async function connectWithVocabulary(connect, vocabulary, onRefused = () => {}) {
+    if (vocabularyRefused || !vocabulary.length) return connect([]);
+    try {
+        return await connect(vocabulary);
+    } catch (e) {
+        if (!isSetupRejected(e)) throw e;
+        const session = await connect([]);
+        vocabularyRefused = true; // it works without them, so the hints were the reason
+        onRefused(e);
+        return session;
+    }
+}
+
 // attempt 1 -> immediate, then 1 s, 2 s, 4 s, 8 s (capped).
 function reconnectDelay(attempt, { baseMs = 1000, maxMs = 8000 } = {}) {
     if (attempt <= 1) return 0;
@@ -126,4 +156,13 @@ class PauseReconnect {
     }
 }
 
-module.exports = { singleFlight, connectWithTimeout, reconnectDelay, LiveWatchdog, PauseReconnect, parseTimeLeftMs };
+module.exports = {
+    buildSttConfig,
+    connectWithVocabulary,
+    singleFlight,
+    connectWithTimeout,
+    reconnectDelay,
+    LiveWatchdog,
+    PauseReconnect,
+    parseTimeLeftMs,
+};

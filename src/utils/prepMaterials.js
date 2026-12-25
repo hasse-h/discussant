@@ -6,7 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { getConfigDir } = require('../storage');
 const { PREP_BRIEF } = require('./myFacts');
-const { buildFacts, getAboutMeContext } = require('./myFactsStore');
+const { buildFacts, getAboutMeContext, getAboutMeTexts } = require('./myFactsStore');
 
 const MAX_FILE_CHARS = 60000;
 const MAX_TOTAL_CHARS = 120000;
@@ -102,36 +102,68 @@ function truncate(text, max) {
 
 function stripHtml(html) {
     const named = {
-        amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
-        mdash: "—", ndash: "–", hellip: "…", middot: "·", bull: "•",
-        euro: "€", pound: "£", copy: "©", trade: "™",
-        lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”",
-        times: "×", divide: "÷", plusmn: "±", minus: "−",
-        le: "≤", ge: "≥", ne: "≠", approx: "≈", infin: "∞",
-        rarr: "→", larr: "←", harr: "↔",
-        auml: "ä", ouml: "ö", aring: "å", uuml: "ü", eacute: "é",
-        Auml: "Ä", Ouml: "Ö", Aring: "Å", Uuml: "Ü", Eacute: "É",
+        amp: '&',
+        lt: '<',
+        gt: '>',
+        quot: '"',
+        apos: "'",
+        nbsp: ' ',
+        mdash: '—',
+        ndash: '–',
+        hellip: '…',
+        middot: '·',
+        bull: '•',
+        euro: '€',
+        pound: '£',
+        copy: '©',
+        trade: '™',
+        lsquo: '‘',
+        rsquo: '’',
+        ldquo: '“',
+        rdquo: '”',
+        times: '×',
+        divide: '÷',
+        plusmn: '±',
+        minus: '−',
+        le: '≤',
+        ge: '≥',
+        ne: '≠',
+        approx: '≈',
+        infin: '∞',
+        rarr: '→',
+        larr: '←',
+        harr: '↔',
+        auml: 'ä',
+        ouml: 'ö',
+        aring: 'å',
+        uuml: 'ü',
+        eacute: 'é',
+        Auml: 'Ä',
+        Ouml: 'Ö',
+        Aring: 'Å',
+        Uuml: 'Ü',
+        Eacute: 'É',
     };
     return html
-        .replace(/<!--([\s\S]*?)-->/g, "")
-        .replace(/<(script|style|noscript|svg|template)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
-        .replace(/<(?:br|hr)\b[^>]*\/?>/gi, "\n")
-        .replace(/<\/(?:p|div|li|tr|h[1-6]|section|article|header|footer|blockquote|pre)>/gi, "\n")
-        .replace(/<\/?(?:span|strong|b|em|i|u|code|a|mark|small|sub|sup|abbr|cite|kbd|var)\b[^>]*>/gi, "")
-        .replace(/<[^>]+>/g, " ")
+        .replace(/<!--([\s\S]*?)-->/g, '')
+        .replace(/<(script|style|noscript|svg|template)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+        .replace(/<(?:br|hr)\b[^>]*\/?>/gi, '\n')
+        .replace(/<\/(?:p|div|li|tr|h[1-6]|section|article|header|footer|blockquote|pre)>/gi, '\n')
+        .replace(/<\/?(?:span|strong|b|em|i|u|code|a|mark|small|sub|sup|abbr|cite|kbd|var)\b[^>]*>/gi, '')
+        .replace(/<[^>]+>/g, ' ')
         .replace(/&(#x[0-9a-f]+|#\d+|[a-zA-Z]+);/g, (m, code) => {
             if (named[code]) return named[code];
             const lc = code.toLowerCase();
             if (named[lc]) return named[lc];
-            if (lc.startsWith("#")) {
-                const n = lc.startsWith("#x") ? parseInt(lc.slice(2), 16) : parseInt(lc.slice(1), 10);
+            if (lc.startsWith('#')) {
+                const n = lc.startsWith('#x') ? parseInt(lc.slice(2), 16) : parseInt(lc.slice(1), 10);
                 return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : m;
             }
             return m;
         })
-        .replace(/[ \t\f\v]+/g, " ")
-        .replace(/ *\n */g, "\n")
-        .replace(/\n{3,}/g, "\n\n")
+        .replace(/[ \t\f\v]+/g, ' ')
+        .replace(/ *\n */g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
         .trim();
 }
 
@@ -254,7 +286,9 @@ function readAutoPrepEntries(store = readStore(), now = Date.now()) {
 
         let raw;
         try {
-            raw = decodeText(fs.readFileSync(fullPath)).replace(/\u0000/g, '').trim();
+            raw = decodeText(fs.readFileSync(fullPath))
+                .replace(/\u0000/g, '')
+                .trim();
         } catch {
             continue;
         }
@@ -396,12 +430,17 @@ function promptItems(store = readStore()) {
     return items;
 }
 
+// The same materials as input for extractSttGlossary().
+function getGlossarySources() {
+    const items = promptItems();
+    return { myFacts: [...buildFacts(items).included, ...getAboutMeTexts()], prepMaterials: items };
+}
+
 function getPrepContextForPrompt() {
     const items = promptItems();
     const facts = buildFacts(items.filter(f => !isFormulaSheet(f.name))).included;
     const aboutMe = getAboutMeContext();
     if (!items.length && !facts.length && !aboutMe) return '';
-
 
     const factsBlock = facts.length
         ? [
@@ -412,9 +451,10 @@ function getPrepContextForPrompt() {
         : [];
     // Formula sheets go first, so the size limit never drops them.
     items.sort((a, b) => isFormulaSheet(b.name) - isFormulaSheet(a.name));
-    const sheetNote = items.length && isFormulaSheet(items[0].name)
-        ? ['The formula_sheet block holds formulas the user has already checked. Prefer them over your own memory and copy them exactly.', '']
-        : [];
+    const sheetNote =
+        items.length && isFormulaSheet(items[0].name)
+            ? ['The formula_sheet block holds formulas the user has already checked. Prefer them over your own memory and copy them exactly.', '']
+            : [];
 
     let budget = MAX_TOTAL_CHARS - factsBlock.join('\n').length;
     const kept = [];
@@ -547,7 +587,10 @@ function registerPrepIpcHandlers(ipcMain, dialog, { getParentWindow = parentWind
         if (typeof text !== 'string' || text.length > 5000) throw new Error('Expected a fact text');
         return text;
     };
-    ipcMain.handle('my-facts:get', wrap(() => factsState()));
+    ipcMain.handle(
+        'my-facts:get',
+        wrap(() => factsState())
+    );
     const checkPaths = filePaths => {
         if (!Array.isArray(filePaths) || filePaths.length > 100 || !filePaths.every(p => typeof p === 'string' && p.length < 4096)) {
             throw new Error('Expected an array of up to 100 file paths');
@@ -657,6 +700,7 @@ module.exports = {
     setNotes,
     getState,
     getPrepContextForPrompt,
+    getGlossarySources,
     promptItems,
     isInsideAppDataDir,
     registerPrepIpcHandlers,

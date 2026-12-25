@@ -21,7 +21,14 @@ Object.assign(globalThis, {
         createTreeWalker: () => ({}),
         adoptedStyleSheets: [],
         head: { appendChild() {} },
-        documentElement: { style: { props: {}, setProperty(k, v) { this.props[k] = v; } } },
+        documentElement: {
+            style: {
+                props: {},
+                setProperty(k, v) {
+                    this.props[k] = v;
+                },
+            },
+        },
     },
     window: globalThis,
     CSSStyleSheet: class {
@@ -35,7 +42,8 @@ Object.assign(globalThis, {
     removeEventListener: bus.removeEventListener.bind(bus),
     dispatchEvent: bus.dispatchEvent.bind(bus),
 });
-for (const n of ['Document', 'DocumentFragment', 'Element', 'Node', 'Text', 'Comment', 'HTMLTemplateElement', 'HTMLSlotElement', 'ShadowRoot']) globalThis[n] ??= class {};
+for (const n of ['Document', 'DocumentFragment', 'Element', 'Node', 'Text', 'Comment', 'HTMLTemplateElement', 'HTMLSlotElement', 'ShadowRoot'])
+    globalThis[n] ??= class {};
 
 const load = async rel => import(pathToFileURL(path.join(__dirname, '..', 'src', 'components', rel)).href);
 const instance = (Cls, fields = {}) => Object.assign(Object.create(Cls.prototype), { requestUpdate() {} }, fields);
@@ -220,8 +228,26 @@ test('A1: the key recorder ignores bare keys and lets Escape/Tab leave without r
     const { CustomizeView } = await load('views/CustomizeView.js');
     const changes = [];
     const view = instance(CustomizeView, { keybinds: { toggleVisibility: 'Ctrl+\\' }, handleKeybindChange: (a, v) => changes.push([a, v]) });
-    const field = { dataset: { action: 'toggleVisibility' }, value: 'Ctrl+\\', blurred: 0, blur() { this.blurred++; } };
-    const press = (key, mods = {}, code = '') => view.handleKeybindInput({ key, code, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...mods, preventDefault() {}, target: field });
+    const field = {
+        dataset: { action: 'toggleVisibility' },
+        value: 'Ctrl+\\',
+        blurred: 0,
+        blur() {
+            this.blurred++;
+        },
+    };
+    const press = (key, mods = {}, code = '') =>
+        view.handleKeybindInput({
+            key,
+            code,
+            ctrlKey: false,
+            metaKey: false,
+            altKey: false,
+            shiftKey: false,
+            ...mods,
+            preventDefault() {},
+            target: field,
+        });
 
     press('a', {}, 'KeyA');
     press('Shift', { shiftKey: true });
@@ -263,7 +289,10 @@ test('static UI wiring: finite spinner, notes limit, preload channel, scripts lo
     assert.match(src('preload.js'), /'discard-response'/);
     const html = src('index.html');
     for (const script of ['utils/mathMarkdown.js', 'utils/shortcuts.js']) {
-        assert.ok(html.indexOf(`src="${script}"`) > -1 && html.indexOf(`src="${script}"`) < html.indexOf('components/app/CheatingDaddyApp.js'), script);
+        assert.ok(
+            html.indexOf(`src="${script}"`) > -1 && html.indexOf(`src="${script}"`) < html.indexOf('components/app/CheatingDaddyApp.js'),
+            script
+        );
     }
 });
 
@@ -282,7 +311,12 @@ test('F2: only a change of answer scrolls, and it scrolls to the top; streaming 
     Object.defineProperty(view, 'shadowRoot', { value: { querySelector: () => container } });
     view.updated(new Map([['responses', []]]));
     assert.deepEqual(scrolls, []);
-    view.updated(new Map([['responses', []], ['currentResponseIndex', -1]]));
+    view.updated(
+        new Map([
+            ['responses', []],
+            ['currentResponseIndex', -1],
+        ])
+    );
     assert.deepEqual(scrolls, [0]);
 });
 
@@ -295,13 +329,21 @@ test('F3: the history view knows which answers were interrupted', async () => {
             { transcription: 'q2', ai_response: 'full' },
         ],
     });
-    assert.deepEqual(messages.filter(m => m.type === 'ai').map(m => m.interrupted), [true, false]);
+    assert.deepEqual(
+        messages.filter(m => m.type === 'ai').map(m => m.interrupted),
+        [true, false]
+    );
 });
 
 test('screen lock: both status bars say "Paused, screen locked" instead of an error, and recover with the audio', async () => {
     const { CheatingDaddyApp } = await load('app/CheatingDaddyApp.js');
     const { AssistantView } = await load('views/AssistantView.js');
-    const text = t => (t && t.strings ? t.strings.reduce((s, part, i) => s + part + text(t.values[i]), '') : Array.isArray(t) ? t.map(text).join('') : String(t ?? ''));
+    const text = t =>
+        t && t.strings
+            ? t.strings.reduce((s, part, i) => s + part + text(t.values[i]), '')
+            : Array.isArray(t)
+              ? t.map(text).join('')
+              : String(t ?? '');
     const paused = { state: 'paused', level: 0, reason: 'Paused, screen locked' };
     const app = instance(CheatingDaddyApp, {});
     const view = instance(AssistantView, { statusText: 'Listening...', _memoryTurns: 0 });
@@ -330,7 +372,12 @@ test('headline limit: the answer view shortens what it shows and leaves the stor
     const answer = `**${Array(21).fill('word').join(' ')}**\n\n---\n\n- Point`;
     const container = { firstElementChild: null };
     const rendered = [];
-    const view = instance(AssistantView, { responses: [answer], currentResponseIndex: 0, selectedProfile: 'discussant', renderMarkdown: md => (rendered.push(md), md) });
+    const view = instance(AssistantView, {
+        responses: [answer],
+        currentResponseIndex: 0,
+        selectedProfile: 'discussant',
+        renderMarkdown: md => (rendered.push(md), md),
+    });
     Object.defineProperty(view, 'shadowRoot', { value: { querySelector: () => container } });
     view.updateResponseContent();
     assert.ok(rendered[0].split('**')[1].split(/\s+/).length <= 20);
@@ -345,11 +392,52 @@ test('headline limit: the answer view shortens what it shows and leaves the stor
 test('settings: "keep the display awake" is on by default and is saved', async () => {
     const { CustomizeView } = await load('views/CustomizeView.js');
     const saved = [];
-    globalThis.cheatingDaddy = { storage: { updatePreference: async (k, v) => saved.push([k, v]), getPreferences: async () => ({}), getKeybinds: async () => null } };
+    globalThis.cheatingDaddy = {
+        storage: { updatePreference: async (k, v) => saved.push([k, v]), getPreferences: async () => ({}), getKeybinds: async () => null },
+    };
     const view = instance(CustomizeView, { updateFontSize() {} });
     await view._loadFromStorage();
     assert.equal(view.preventDisplaySleep, true);
     await view.handlePreventDisplaySleepChange({ target: { checked: false } });
     assert.deepEqual(saved, [['preventDisplaySleep', false]]);
     assert.equal(require('../src/storage').getPreferences().preventDisplaySleep, true);
+});
+
+test('status bar: spinner while thinking, short text for failures with the reason as tooltip', async () => {
+    const { AssistantView } = await load('views/AssistantView.js');
+    const text = t => (t && t.strings ? t.strings.reduce((s, part, i) => s + part + text(t.values[i]), '') : String(t ?? ''));
+    const bar = statusText => text(instance(AssistantView, { statusText, _memoryTurns: 0 })._renderStatusBar());
+    assert.match(bar('Thinking…'), /class="spinner"[\s\S]*>Thinking…</);
+    assert.doesNotMatch(bar('Answering…'), /spinner/);
+    assert.match(bar('Answering…'), />Answering…</);
+    assert.match(bar('Skipped'), />Skipped</);
+    assert.match(bar('No answer (timeout)'), /live-dot err[\s\S]*>No answer \(timeout\)</);
+    assert.match(bar('Answer error: quota exceeded'), /title=Answer error: quota exceeded>No answer \(error\)</);
+});
+
+test('a typed message does not overwrite the "Thinking…" that arrives while it is being sent', async () => {
+    const { CheatingDaddyApp } = await load('app/CheatingDaddyApp.js');
+    const app = instance(CheatingDaddyApp, {});
+    globalThis.cheatingDaddy = { sendTextMessage: async () => (app.setStatus('Thinking…'), { success: true }) };
+    await app.handleSendText('Why?');
+    assert.equal(app.statusText, 'Thinking…');
+});
+
+test('a repaired diagram also replaces the source in text that still streams in', async () => {
+    const { CheatingDaddyApp } = await load('app/CheatingDaddyApp.js');
+    globalThis.DiscussantDiagrams = require('../src/utils/diagrams');
+    const app = instance(CheatingDaddyApp, { responses: ['```mermaid\nbad\n```'], currentResponseIndex: 0 });
+    app.handleDiagramFixed({ broken: 'bad', fixed: 'good' });
+    assert.deepEqual(app.responses, ['```mermaid\ngood\n```']);
+    app.updateCurrentResponse('```mermaid\nbad\n```\nmore');
+    assert.deepEqual(app.responses, ['```mermaid\ngood\n```\nmore']);
+});
+
+test('history: the time to the first words is shown when it was measured', async () => {
+    const { HistoryView } = await load('views/HistoryView.js');
+    const view = instance(HistoryView, { conversationMode: 'qa' });
+    assert.equal(view.formatLatency(1432), ' · 1.4s');
+    assert.equal(view.formatLatency(undefined), '');
+    const [, answer] = view.collectConversation({ conversationHistory: [{ transcription: 'q', ai_response: 'a', ttfwMs: 900 }] });
+    assert.equal(answer.ttfwMs, 900);
 });

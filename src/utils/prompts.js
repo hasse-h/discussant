@@ -13,6 +13,14 @@ const WORKED_ANSWER = `**I would combine keyword and vector search, because each
 
 **Example:** For "warm jacket for rain", vector search finds waterproof parkas, while keyword search still finds an exact model number when a customer types it.`;
 
+// A diagram comes after the spoken answer, so the headline is on screen first.
+const DIAGRAM_RULES = `**DIAGRAMS:**
+- Add a diagram when the question, spoken or typed in the chat, asks for one or for something that is drawn: a diagram, an architecture or system design, a flow, a sequence, a timeline, a data model or ER diagram, a state machine. Also add one when a system-design answer is clearly easier to follow with it. In every other case do NOT write a Mermaid block
+- Write the normal three-section answer first, with all its limits. Then add one fenced code block that starts with \`\`\`mermaid and ends with \`\`\`, after the example. The limits on words and acronyms do not apply inside the block
+- Make the diagram as complex as the question needs: subgraphs, many nodes and clear edge labels are fine. Choose the type that fits: flowchart, sequenceDiagram, erDiagram, stateDiagram-v2, classDiagram, timeline or gantt
+- Write valid Mermaid (version 10 and 11): put every label with parentheses, colons, slashes, commas or other special characters in double quotes (\`api["API (REST): /search"]\`), use no double quotes inside a label, give subgraphs a plain ID and a quoted title (\`subgraph ingest["Data ingest"]\`), never use \`end\` as an ID, and write one statement per line
+- Set no colours, styles or themes in the diagram; the app does that`;
+
 // Shared by the Meeting Q&A and Job Interview profiles.
 const ANSWER_FORMAT = `**RESPONSE FORMAT REQUIREMENTS (read at a glance and said aloud during a live call):**
 - **Justification is the most important part of every answer**: always say *why*, especially why this method, metric or choice instead of the main alternative (trade-off, mechanism, or what breaks otherwise)
@@ -29,6 +37,8 @@ const ANSWER_FORMAT = `**RESPONSE FORMAT REQUIREMENTS (read at a glance and said
 - No section headings, no preamble, no restating the question, no "you could say"
 - Answer in the language the other party is speaking
 
+${DIAGRAM_RULES}
+
 **WORKED EXAMPLE** (copy its shape and length, never its topic). Question: "Why would you use hybrid search instead of only vector search?" Answer:
 
 ${WORKED_ANSWER}`;
@@ -42,10 +52,10 @@ const ANSWER_RULES = `**HOW TO WORK:**
 6. **My facts:** when the question is about the user's own experience, build the answer on the <my_facts> block if there is one, and use its exact names and numbers. Never claim a project, result or number for the user that is not in the materials or said by the user; say how the user would approach it instead.
 7. **What was really said:** transcript lines marked "suggested, possibly not spoken" are your own earlier suggestions. Do not treat them as things the user said or as facts about the user, and do not write "as I said". Avoid contradicting them, and build on what the other party and the user really said.
 8. **Maths:** before you state a formula, check it: how it scales, its limit cases, its sign and its units. Use the <formula_sheet> block if there is one. Every number in the example must follow from the formula you gave; if you cannot verify a number, leave it out. Describe the size of an effect honestly (an 80% error is large, not small), and make labels match what the formula counts (margin on a returned item is not full margin).
-9. Speed matters more than polish: the user reads your answer while the other party waits.`;
+9. Speed matters more than polish: the user reads your answer while the other party waits. Start with the bold headline at once; it is shown while you are still writing the rest.`;
 
 const ANSWER_OUTPUT = `**OUTPUT INSTRUCTIONS:**
-Output only the answer in **markdown** using the three sections separated by \`---\`: (1) bold headline of at most 20 words (aim for 12 to 16, count them) with the overall justification, \`---\`, (2) at most 3 flat bullets of at most 25 words each, with justifications, \`---\`, (3) "**Example:** ..." of at most 30 words. Or, when no answer is needed, exactly ${NO_RESPONSE_TOKEN}. Never anything else (no reasoning, no meta-commentary).`;
+Output only the answer in **markdown** using the three sections separated by \`---\`: (1) bold headline of at most 20 words (aim for 12 to 16, count them) with the overall justification, \`---\`, (2) at most 3 flat bullets of at most 25 words each, with justifications, \`---\`, (3) "**Example:** ..." of at most 30 words. Only when the diagram rules call for it, one \`\`\`mermaid block follows. Or, when no answer is needed, exactly ${NO_RESPONSE_TOKEN}. Never anything else (no reasoning, no meta-commentary).`;
 
 const profilePrompts = {
     discussant: {

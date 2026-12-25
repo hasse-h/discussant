@@ -80,6 +80,9 @@ function detectGcloudDefaults() {
     };
 }
 
+// A stored number of milliseconds; anything else means the default. 0 turns the feature off.
+const msOr = (value, fallback) => (Number.isFinite(value) && value >= 0 ? value : fallback);
+
 // Fill blanks from gcloud defaults; returns a normalized config.
 function resolveVertexConfig(config = {}) {
     const defaults = detectGcloudDefaults();
@@ -92,6 +95,8 @@ function resolveVertexConfig(config = {}) {
         sttModel: (config.vertexSttModel || config.sttModel || 'gemini-transcribe-live-1').trim(),
         cascadeModel: (config.vertexCascadeModel || config.cascadeModel || 'gemini-helium').trim(),
         thinkingLevel: config.vertexThinkingLevel || config.thinkingLevel || 'MINIMAL',
+        hedgeMs: msOr(config.vertexHedgeMs, 2000), // no visible answer after this long: race a faster model
+        speculateMs: msOr(config.vertexSpeculateMs, 400), // silence after a complete question before its answer is started
         authMode: config.vertexAuthMode || config.authMode || 'adc',
         serviceAccountPath: (config.vertexServiceAccountPath || config.serviceAccountPath || '').trim(),
         accessToken: (config.vertexAccessToken || config.accessToken || '').trim(),

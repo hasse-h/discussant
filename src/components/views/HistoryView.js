@@ -1,5 +1,6 @@
 import { html, css, LitElement } from '../../assets/lit-core-2.7.4.min.js';
 import { unifiedPageStyles } from './sharedPageStyles.js';
+import { createDiagramMounter, diagramStyles } from './diagramViewer.js';
 
 export class HistoryView extends LitElement {
     static styles = [
@@ -386,6 +387,7 @@ export class HistoryView extends LitElement {
                 border-radius: var(--radius-sm);
             }
         `,
+        diagramStyles,
     ];
 
     static properties = {
@@ -472,6 +474,11 @@ export class HistoryView extends LitElement {
         return date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
     }
 
+    // Time to the first words of an answer; sessions from before it was measured have none.
+    formatLatency(ms) {
+        return Number.isFinite(ms) ? ` · ${(ms / 1000).toFixed(1)}s` : '';
+    }
+
     formatDuration(ms) {
         const totalSec = Math.max(0, Math.round((Number(ms) || 0) / 1000));
         if (totalSec < 60) return `${totalSec}s`;
@@ -544,9 +551,44 @@ export class HistoryView extends LitElement {
                     sender: turn.sender || '',
                 });
             }
-            if (hasAnswer) messages.push({ type: 'ai', content: turn.ai_response, timestamp: turn.timestamp, interrupted: Boolean(turn.interrupted) });
+            if (hasAnswer)
+                messages.push({
+                    type: 'ai',
+                    content: turn.ai_response,
+                    timestamp: turn.timestamp,
+                    interrupted: Boolean(turn.interrupted),
+                    ttfwMs: turn.ttfwMs,
+                });
         });
         return messages;
+    }
+
+    updated(changedProperties) {
+        super.updated(changedProperties);
+        this.mountDiagrams();
+    }
+
+    // Lit leaves an unchanged answer alone, so a diagram that is drawn stays until the answer or the session changes.
+    mountDiagrams() {
+        if (!window.DiscussantDiagrams) return;
+        const root = this.shadowRoot;
+        for (const body of root.querySelectorAll('.markdown-body')) {
+            if (!body.querySelector('code.language-mermaid')) continue;
+            this._diagrams ??= createDiagramMounter({ onFixed: (broken, fixed) => this.storeDiagramFix(broken, fixed) });
+            this._diagrams.mount(body, root);
+        }
+    }
+
+    // The page keeps showing the drawn diagram; the saved session, Copy and the export get the corrected source.
+    async storeDiagramFix(broken, fixed) {
+        const sessionId = this.selectedSessionId;
+        try {
+            const result = await window.electronAPI.invoke('diagram:store-fix', { sessionId, broken, fixed });
+            if (!result?.success) throw new Error(result?.error);
+            if (this.selectedSessionId === sessionId) this.selectedSession = await cheatingDaddy.storage.getSession(sessionId);
+        } catch (e) {
+            console.error('Saving the repaired diagram failed:', e);
+        }
     }
 
     escapeHtml(text) {
@@ -620,7 +662,9 @@ export class HistoryView extends LitElement {
                               <div class="message">
                                   <div class="markdown-body" .innerHTML=${this.renderMarkdown(msg.content)}></div>
                                   <div class="message-footer">
-                                      <span class="message-meta">${this.formatTime(msg.timestamp)}${msg.interrupted ? ' · Interrupted' : ''}</span>
+                                      <span class="message-meta" title=${Number.isFinite(msg.ttfwMs) ? 'Time to the first words of the answer' : ''}
+                                          >${this.formatTime(msg.timestamp)}${msg.interrupted ? ' · Interrupted' : ''}${this.formatLatency(msg.ttfwMs)}</span
+                                      >
                                       <button class="copy-btn" @click=${() => this.copyAnswer(msg.content, idx)}>
                                           ${this.copiedIndex === idx ? 'Copied' : 'Copy'}
                                       </button>

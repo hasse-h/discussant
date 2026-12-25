@@ -1,4 +1,5 @@
 import { html, css, LitElement } from '../../assets/lit-core-2.7.4.min.js';
+import { createDiagramMounter, diagramStyles } from './diagramViewer.js';
 
 export class AssistantView extends LitElement {
     static styles = css`
@@ -43,6 +44,22 @@ export class AssistantView extends LitElement {
 
         .live-dot.err {
             background: var(--danger, #ef4444);
+        }
+
+        .spinner {
+            width: 10px;
+            height: 10px;
+            border: 2px solid var(--border-strong);
+            border-top-color: var(--warning, #d4a017);
+            border-radius: 50%;
+            flex-shrink: 0;
+            animation: spin 0.8s linear 60; /* longer than an answer may take (ANSWER_TIMEOUT_MS) */
+        }
+
+        @keyframes spin {
+            to {
+                transform: rotate(360deg);
+            }
         }
 
         .no-audio {
@@ -413,6 +430,8 @@ export class AssistantView extends LitElement {
         .analyze-btn.analyzing .analyze-btn-content {
             opacity: 0.4;
         }
+
+        ${diagramStyles}
     `;
 
     static properties = {
@@ -511,11 +530,14 @@ export class AssistantView extends LitElement {
         };
     }
 
+    _isThinking() {
+        return (this.statusText || '').startsWith('Thinking');
+    }
+
     getCurrentResponse() {
         const profileNames = this.getProfileNames();
-        return this.responses.length > 0 && this.currentResponseIndex >= 0
-            ? this.responses[this.currentResponseIndex]
-            : `Listening to your ${profileNames[this.selectedProfile] || 'session'}...`;
+        if (this.responses.length > 0 && this.currentResponseIndex >= 0) return this.responses[this.currentResponseIndex];
+        return this._isThinking() ? 'Thinking…' : `Listening to your ${profileNames[this.selectedProfile] || 'session'}...`;
     }
 
     renderMarkdown(content) {
@@ -562,7 +584,12 @@ export class AssistantView extends LitElement {
                     }
                 });
                 node.parentNode.replaceChild(frag, node);
-            } else if (node.nodeType === Node.ELEMENT_NODE && !tagsToSkip.includes(node.tagName) && !node.classList?.contains('katex') && !node.classList?.contains('katex-display')) {
+            } else if (
+                node.nodeType === Node.ELEMENT_NODE &&
+                !tagsToSkip.includes(node.tagName) &&
+                !node.classList?.contains('katex') &&
+                !node.classList?.contains('katex-display')
+            ) {
                 Array.from(node.childNodes).forEach(wrap);
             }
         }
@@ -683,6 +710,8 @@ export class AssistantView extends LitElement {
             this.updateResponseContent();
             // Every answer starts at its headline and stays where the reader is; streaming never scrolls it away.
             if (changedProperties.has('currentResponseIndex')) this.scrollToTop();
+        } else if (changedProperties.has('statusText') && (!this.responses.length || this._diagramUnfinished)) {
+            this.updateResponseContent(); // the placeholder text, or a diagram whose answer ended before its closing fence
         }
     }
 
@@ -693,10 +722,28 @@ export class AssistantView extends LitElement {
             const renderedResponse = this.renderMarkdown(this.limitHeadline(currentResponse));
             container.innerHTML = renderedResponse;
             this.pinHeadline(container);
+            this.mountDiagrams(container, currentResponse);
             if (this.shouldAnimateResponse) {
                 this.dispatchEvent(new CustomEvent('response-animation-complete', { bubbles: true, composed: true }));
             }
         }
+    }
+
+    mountDiagrams(container, answer) {
+        if (!window.DiscussantDiagrams) return;
+        const blocks = window.DiscussantDiagrams.extractMermaidBlocks(answer);
+        const streaming = this.currentResponseIndex === this.responses.length - 1 && (this.statusText || '').startsWith('Answering');
+        this._diagramUnfinished = streaming && blocks.at(-1)?.closed === false;
+        if (!blocks.length) return;
+        this._diagrams ??= createDiagramMounter({
+            onFixed: (broken, fixed) => {
+                window.electronAPI
+                    ?.invoke('diagram:store-fix', { broken, fixed })
+                    .catch(e => console.error('Saving the repaired diagram failed:', e));
+                this.dispatchEvent(new CustomEvent('diagram-fixed', { detail: { broken, fixed } }));
+            },
+        });
+        this._diagrams.mount(container, this.shadowRoot, { unfinished: this._diagramUnfinished });
     }
 
     // Display only: history, memory and Copy keep the answer as the model wrote it.
@@ -728,7 +775,15 @@ export class AssistantView extends LitElement {
         if (!this._audio || this._audio.state === 'idle') return '';
         const percent = Math.round(this._audio.level * 100);
         return html`
-            <span class="meter" role="meter" aria-label="Input level" aria-valuemin="0" aria-valuemax="100" aria-valuenow=${percent} title="Input level">
+            <span
+                class="meter"
+                role="meter"
+                aria-label="Input level"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-valuenow=${percent}
+                title="Input level"
+            >
                 <span class="meter-fill" style="width: ${percent}%"></span>
             </span>
         `;
@@ -738,15 +793,24 @@ export class AssistantView extends LitElement {
         const status = (this.statusText || '').toLowerCase();
         const noAudio = this._audio?.state === 'lost';
         const paused = this._audio?.state === 'paused';
-        const isErr = !paused && (noAudio || status.includes('error'));
+        const isThinking = !paused && !noAudio && this._isThinking();
+        const noAnswer = status.startsWith('answer error') ? 'No answer (error)' : status.startsWith('no answer') ? this.statusText : '';
+        const isErr = !paused && (noAudio || Boolean(noAnswer) || status.includes('error'));
         const isLive = !isErr && !paused && (status.includes('live') || status.includes('listening'));
-        const label = paused ? this._audio.reason : noAudio ? 'No audio' : isErr ? 'Error' : status.includes('live') ? 'Live' : this.statusText || 'Connecting';
+        const label = paused
+            ? this._audio.reason
+            : noAudio
+              ? 'No audio'
+              : isErr
+                ? noAnswer || 'Error'
+                : status.includes('live')
+                  ? 'Live'
+                  : this.statusText || 'Connecting';
         return html`
             <div class="status-bar" role="status" aria-live="polite">
-                <span class="live-dot ${isLive ? 'on' : isErr ? 'err' : ''}"></span>
-                <span class=${noAudio ? 'no-audio' : ''} title=${noAudio ? this._audio.reason : ''}>${label}</span>
-                ${this._renderAudioMeter()}
-                ${this._model ? html`<span class="badge" title="Active model">${this._model}</span>` : ''}
+                ${isThinking ? html`<span class="spinner"></span>` : html`<span class="live-dot ${isLive ? 'on' : isErr ? 'err' : ''}"></span>`}
+                <span class=${noAudio ? 'no-audio' : ''} title=${noAudio ? this._audio.reason : noAnswer ? this.statusText : ''}>${label}</span>
+                ${this._renderAudioMeter()} ${this._model ? html`<span class="badge" title="Active model">${this._model}</span>` : ''}
                 <span class="spacer"></span>
                 <span title="Turns kept in discussion memory">Memory: ${this._memoryTurns === null ? '–' : `${this._memoryTurns} turns`}</span>
             </div>

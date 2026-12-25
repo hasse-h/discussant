@@ -459,7 +459,7 @@ export class CheatingDaddyApp extends LitElement {
         const wasOnLatest = this.currentResponseIndex === this.responses.length - 1;
         const resolvedMeta = meta ?? this._pendingQuestionMeta ?? null;
         this._pendingQuestionMeta = null;
-        this.responses = [...this.responses, response];
+        this.responses = [...this.responses, this._withFixedDiagrams(response)];
         this.responseMeta = [...(this.responseMeta || []), resolvedMeta];
         if (wasOnLatest || this.currentResponseIndex === -1) {
             this.currentResponseIndex = this.responses.length - 1;
@@ -491,11 +491,22 @@ export class CheatingDaddyApp extends LitElement {
 
     updateCurrentResponse(response) {
         if (this.responses.length > 0) {
-            this.responses = [...this.responses.slice(0, -1), response];
+            this.responses = [...this.responses.slice(0, -1), this._withFixedDiagrams(response)];
         } else {
             this.addNewResponse(response);
         }
         this.requestUpdate();
+    }
+
+    // The rest of a streaming answer still arrives with the diagram as the model first wrote it.
+    _withFixedDiagrams(response) {
+        return this._diagramFixes?.size ? window.DiscussantDiagrams.applyDiagramFixes(response, this._diagramFixes) : response;
+    }
+
+    handleDiagramFixed({ broken, fixed }) {
+        this._diagramFixes ??= new Map();
+        this._diagramFixes.set(broken, fixed);
+        this.responses = this.responses.map(response => this._withFixedDiagrams(response));
     }
 
     // ── Navigation ──
@@ -568,6 +579,7 @@ export class CheatingDaddyApp extends LitElement {
         this.responses = [];
         this.responseMeta = [];
         this._pendingQuestionMeta = null;
+        this._diagramFixes = null;
         this.currentResponseIndex = -1;
         this.startTime = Date.now();
         this.sessionActive = true;
@@ -608,13 +620,10 @@ export class CheatingDaddyApp extends LitElement {
     }
 
     async handleSendText(message) {
+        this.setStatus('Message sent...'); // before the call: "Thinking…" may arrive before it returns
         const result = await window.cheatingDaddy.sendTextMessage(message);
-        if (!result.success) {
-            this.setStatus('Error sending message: ' + result.error);
-        } else {
-            this.setStatus('Message sent...');
-            this._awaitingNewResponse = true;
-        }
+        if (!result.success) this.setStatus('Error sending message: ' + result.error);
+        else this._awaitingNewResponse = true;
     }
 
     handleResponseIndexChanged(e) {
@@ -688,6 +697,7 @@ export class CheatingDaddyApp extends LitElement {
                         .onSendText=${msg => this.handleSendText(msg)}
                         .shouldAnimateResponse=${this.shouldAnimateResponse}
                         @response-index-changed=${this.handleResponseIndexChanged}
+                        @diagram-fixed=${e => this.handleDiagramFixed(e.detail)}
                         @response-animation-complete=${() => {
                             this.shouldAnimateResponse = false;
                             this._currentResponseIsComplete = true;
