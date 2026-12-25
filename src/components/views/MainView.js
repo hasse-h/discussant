@@ -282,6 +282,8 @@ export class MainView extends LitElement {
     _renderVertexMode() {
         const v = this._vertex;
         return html`
+            ${this._renderStartButton()} ${this.startError ? html`<div class="start-error" role="alert">${this.startError}</div>` : ''}
+
             <div class="config-section vertex-summary">
                 <div class="vertex-summary-row">
                     <span class="vertex-key">Project</span><span class="vertex-val">${v.project || 'auto-detect (gcloud)'}</span>
@@ -295,8 +297,6 @@ export class MainView extends LitElement {
             </section>
 
             <my-facts-panel></my-facts-panel>
-
-            ${this._renderStartButton()} ${this.startError ? html`<div class="start-error" role="alert">${this.startError}</div>` : ''}
         `;
     }
 
