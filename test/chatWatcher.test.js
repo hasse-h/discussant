@@ -348,3 +348,12 @@ test('vertexCascade: queue still drains after an unexpected error in one queued 
     assert.equal(saved[0].meta.source, 'chat');
     assert.equal(saved[0].meta.sender, 'Bob');
 });
+
+test('reader paths: dev checkout resolves the built helper and the JXA fallback next to src', () => {
+    const { defaultResolveReader } = require('../src/utils/chatWatcher');
+    const paths = defaultResolveReader();
+    assert.ok(paths.binaryPath.endsWith(path.join('src', 'assets', 'MeetingChatReader')), paths.binaryPath);
+    assert.ok(paths.jxaPath.endsWith(path.join('src', 'native', 'meetingChatReader.jxa.js')), paths.jxaPath);
+    const packaged = defaultResolveReader({ isPackaged: true, resourcesPath: '/Apps/Whitsun.app/Contents/Resources' });
+    assert.strictEqual(packaged.binaryPath, path.join('/Apps/Whitsun.app/Contents/Resources', 'MeetingChatReader'));
+});
