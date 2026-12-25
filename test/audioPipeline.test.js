@@ -96,3 +96,32 @@ test('AudioSender sends one at a time, buffers while disconnected and replays in
         [6, 7, 8]
     );
 });
+
+test('F1: about 30 s of audio is kept while there is no session', () => {
+    const sender = new AudioSender(() => null);
+    for (let i = 0; i < 400; i++) sender.push(Buffer.alloc(3200)); // 40 s in 100 ms chunks
+    assert.equal(sender.pending.length, 300);
+});
+
+test('F1: audio a dead session never reacted to is replayed before the audio waiting behind it', async () => {
+    let clock = 0;
+    let got = [];
+    const session = { sendRealtimeInput: async ({ audio }) => got.push(Buffer.from(audio.data, 'base64')[0]) };
+    const sender = new AudioSender(() => session, { now: () => clock });
+    for (let i = 1; i <= 4; i++) {
+        clock = i * 1000;
+        sender.push(Buffer.alloc(4, i));
+        await sleep(1);
+    }
+    assert.deepEqual(got, [1, 2, 3, 4]);
+    sender.paused = true;
+    sender.requeueSince(3000);
+    sender.push(Buffer.alloc(4, 5));
+    got = [];
+    sender.flush();
+    await sleep(5);
+    assert.deepEqual(got, [3, 4, 5]);
+
+    sender.requeueSince(0);
+    assert.equal(sender.pending.length, 0, 'nothing unheard: nothing replayed');
+});
