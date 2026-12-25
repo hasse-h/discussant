@@ -1,6 +1,7 @@
 import { html, css, LitElement } from '../../assets/lit-core-2.7.4.min.js';
 
 const FACTS_SAVE_DELAY_MS = 600;
+const ACCEPTED_EXTS = ['txt', 'md', 'markdown', 'html', 'htm', 'pdf', 'docx', 'csv', 'json'];
 
 function formatChars(n) {
     if (n < 1000) return `${n} chars`;
@@ -17,6 +18,8 @@ export class MyFactsPanel extends LitElement {
         _facts: { state: true },
         _factsText: { state: true },
         _error: { state: true },
+        _dragging: { state: true },
+        _busy: { state: true },
     };
 
     static styles = css`
@@ -193,6 +196,92 @@ export class MyFactsPanel extends LitElement {
             text-decoration: underline;
         }
 
+        .actions {
+            display: flex;
+            gap: var(--space-xs);
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .dropzone {
+            border: 1px dashed var(--border-strong);
+            border-radius: var(--radius-sm);
+            padding: var(--space-sm) var(--space-md);
+            color: var(--text-muted);
+            font-size: var(--font-size-xs);
+            text-align: center;
+            transition:
+                border-color var(--transition),
+                background var(--transition);
+        }
+
+        .dropzone.dragging {
+            border-color: var(--accent);
+            background: var(--bg-elevated);
+            color: var(--text-secondary);
+        }
+
+        .file-list {
+            list-style: none;
+            margin: 0;
+            padding: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            max-height: 160px;
+            overflow-y: auto;
+        }
+
+        .file {
+            display: flex;
+            align-items: center;
+            gap: var(--space-sm);
+            padding: 4px 0;
+            border-radius: var(--radius-sm);
+            font-size: var(--font-size-xs);
+        }
+
+        .file:hover {
+            background: var(--bg-hover);
+        }
+
+        .badge {
+            font-family: var(--font-mono);
+            font-size: 10px;
+            text-transform: uppercase;
+            color: var(--accent);
+            border: 1px solid var(--border-strong);
+            border-radius: var(--radius-sm);
+            width: 54px;
+            height: 22px;
+            padding: 0;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+
+        .name {
+            color: var(--text-primary);
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .chars {
+            color: var(--text-muted);
+            white-space: nowrap;
+        }
+
+        .truncated {
+            color: var(--warning);
+        }
+
         .error {
             display: flex;
             align-items: flex-start;
@@ -212,6 +301,8 @@ export class MyFactsPanel extends LitElement {
         this._facts = null;
         this._factsText = '';
         this._error = '';
+        this._dragging = false;
+        this._busy = false;
         this._factsTimer = null;
         this._factsSaving = null;
         this._factsVersion = 0;
@@ -259,6 +350,53 @@ export class MyFactsPanel extends LitElement {
         } catch (err) {
             this._showError(err.message);
         }
+    }
+
+    async _addFiles(channel, ...args) {
+        this._busy = true;
+        try {
+            const res = await ipc().invoke(channel, ...args);
+            if (!res?.success) throw new Error(res?.error || 'Could not add files');
+            this._applyFacts(res.data);
+            if (res.data?.errors?.length) this._showError(res.data.errors.map(e => `${e.name}: ${e.error}`).join('\n'));
+        } catch (err) {
+            this._showError(err.message);
+        } finally {
+            this._busy = false;
+        }
+    }
+
+    _pickFiles() {
+        return this._addFiles('my-facts:pick-files');
+    }
+
+    _removeFile(id) {
+        return this._addFiles('my-facts:remove-file', id);
+    }
+
+    _onDragOver(e) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        this._dragging = true;
+    }
+
+    _onDragLeave(e) {
+        if (!e.currentTarget.contains(e.relatedTarget)) this._dragging = false;
+    }
+
+    async _onDrop(e) {
+        e.preventDefault();
+        this._dragging = false;
+        const paths = [];
+        const rejected = [];
+        for (const file of e.dataTransfer?.files || []) {
+            const ext = file.name.split('.').pop().toLowerCase();
+            const filePath = window.electronAPI.getPathForFile(file);
+            if (!ACCEPTED_EXTS.includes(ext) || !filePath) rejected.push(file.name);
+            else paths.push(filePath);
+        }
+        if (rejected.length) this._showError(`Unsupported file${rejected.length > 1 ? 's' : ''}: ${rejected.join(', ')}`);
+        if (paths.length) await this._addFiles('my-facts:add-files', paths);
     }
 
     _applyFacts(state, { keepText = false } = {}) {
@@ -321,10 +459,13 @@ export class MyFactsPanel extends LitElement {
                     ${
                         f
                             ? html`<span class="summary" title="Facts used when a question is about you">
-                                  ${f.count} of ${f.maxFacts} facts
+                                  ${f.files?.length ? `${f.files.length} file${f.files.length === 1 ? '' : 's'} · ` : ''}${f.count} of ${f.maxFacts} facts
                               </span>`
                             : ''
                     }
+                    <div class="actions">
+                        <button ?disabled=${this._busy} @click=${this._pickFiles}>${this._busy ? 'Loading…' : 'Add Files'}</button>
+                    </div>
                 </div>
 
                 <div class="body">
@@ -336,10 +477,44 @@ export class MyFactsPanel extends LitElement {
                         @input=${this._onFactsInput}
                         @blur=${() => this._factsTimer && this._flushFacts()}
                     ></textarea>
+                    <div
+                        class="dropzone ${this._dragging ? 'dragging' : ''}"
+                        @dragover=${this._onDragOver}
+                        @dragleave=${this._onDragLeave}
+                        @drop=${this._onDrop}
+                    >
+                        Drop your CV, LinkedIn export or bio here (.txt, .md, .html, .pdf, .docx, .csv or .json)
+                    </div>
+                    ${
+                        f?.files?.length
+                            ? html`<ul class="file-list">
+                                  ${f.files.map(
+                                      file =>
+                                          html`<li class="file" title=${file.preview || ''}>
+                                              <span class="badge">${file.ext}</span>
+                                              <span class="name">${file.name}</span>
+                                              <span
+                                                  class="chars ${file.truncated ? 'truncated' : ''}"
+                                                  title=${file.truncated ? 'Truncated to fit the size limit' : ''}
+                                                  >${formatChars(file.charCount)}${file.truncated ? ' (truncated)' : ''}</span
+                                              >
+                                              <button
+                                                  class="remove"
+                                                  aria-label="Remove ${file.name}"
+                                                  ?disabled=${this._busy}
+                                                  @click=${() => this._removeFile(file.id)}
+                                              >
+                                                  ×
+                                              </button>
+                                          </li>`
+                                  )}
+                              </ul>`
+                            : ''
+                    }
                     <span class="hint">Facts about you, one per line. Whitsun uses these first when a question is about you.</span>
                     ${
                         extracted.length
-                            ? html`<span class="hint">Found in your prep files and transcripts:</span>
+                            ? html`<span class="hint">Found in your files and transcripts:</span>
                                   <ul class="facts-list">
                                       ${extracted.map(
                                           fact => html`<li class="fact ${fact.included ? '' : 'left-out'}">

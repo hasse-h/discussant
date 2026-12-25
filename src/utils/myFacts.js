@@ -122,4 +122,39 @@ function extractFacts(items) {
     return facts;
 }
 
-module.exports = { PREP_BRIEF, extractFacts, parseTranscript, MAX_FACTS, MAX_FACTS_CHARS, MAX_FACT_CHARS };
+
+// Files uploaded to the My Facts card are about the user, whatever their name. First-person statements count, and so do
+// third-person or verb-first CV lines ("Led the search team of 12", "Hasse built ..."). Lines in a "My facts" section
+// or a file named my-facts come first, as for prep materials.
+const THIRD_PERSON = /^(?:(?:he|she|hasse)\b|(?:[a-z]+ed|led|built|ran|wrote|made|won|taught|sold|oversaw|grew|drove)\b)/i;
+function extractAboutMeFacts(items) {
+    const explicit = [];
+    const found = [];
+    for (const { name, text } of items) {
+        if (APP_EXPORT.test(text)) continue;
+        if (/my[ _-]?facts/i.test(name)) {
+            explicit.push(...text.split('\n').filter(l => l.trim() && !ANY_HEADING.test(l)).map(l => ({ text: tidy(l), source: name })));
+            continue;
+        }
+        explicit.push(...explicitFacts(text).map(t => ({ text: t, source: name })));
+        for (const sentence of text.split('\n').flatMap(sentences)) {
+            const score = experienceScore(sentence);
+            if (score < 2 || sentence.length < 25 || sentence.endsWith('?') || NOT_DONE.test(sentence)) continue;
+            if (!FIRST_PERSON_SPOKEN.test(sentence) && !THIRD_PERSON.test(sentence)) continue;
+            found.push({ text: sentence, source: name, score });
+        }
+    }
+    found.sort((a, b) => b.score - a.score);
+    const seen = new Set();
+    const facts = [];
+    for (const fact of [...explicit, ...found]) {
+        const text = fact.text.length > MAX_FACT_CHARS ? `${fact.text.slice(0, MAX_FACT_CHARS - 1).trimEnd()}…` : fact.text;
+        const key = text.toLowerCase();
+        if (!text || seen.has(key)) continue;
+        seen.add(key);
+        facts.push({ text, source: fact.source });
+    }
+    return facts;
+}
+
+module.exports = { extractAboutMeFacts, PREP_BRIEF, extractFacts, parseTranscript, MAX_FACTS, MAX_FACTS_CHARS, MAX_FACT_CHARS };
