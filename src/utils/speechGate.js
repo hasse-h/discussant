@@ -6,6 +6,9 @@ const OVER_FLOOR = 2.5; // speech stands out this much from the background
 const FLOOR_MS = 10000; // the background level is learned from this much recent audio
 const LEARN_MS = 2000; // with less audio than this, everything audible counts as speech
 const HISTORY_MS = 30000;
+const STEADY_MS = 800; // background holds its level at least this long; speech rises and falls with every syllable
+const STEADY_RATIO = 1.6; // how far the level of steady sound strays from its quiet moments
+const MAX_FLOOR = 0.06; // background is never taken to be louder than this, so loud speech always counts
 const STRETCH_MS = 1000;
 const STRETCH_LOUD_MS = 500; // this much loud audio within a stretch is speech; a beep or a click is not
 
@@ -27,7 +30,18 @@ class SpeechGate {
     _threshold(chunks) {
         if (chunks.reduce((sum, c) => sum + c.ms, 0) < LEARN_MS) return MIN_LEVEL;
         const levels = chunks.map(c => c.level).sort((a, b) => a - b);
-        return Math.max(MIN_LEVEL, OVER_FLOOR * levels[Math.floor(levels.length / 10)]);
+        const quiet = levels[Math.floor(levels.length / 10)];
+        // While somebody talks without a pause, the quietest moments are speech too: they say nothing about the background.
+        if (!this._heldSteady(quiet)) return MIN_LEVEL;
+        return Math.max(MIN_LEVEL, OVER_FLOOR * Math.min(quiet, MAX_FLOOR));
+    }
+    // Whether the sound stayed around this level for a while at any time in the history.
+    _heldSteady(level) {
+        let ms = 0;
+        return this.history.some(c => {
+            ms = c.level >= level / STEADY_RATIO && c.level <= level * STEADY_RATIO ? ms + c.ms : 0;
+            return ms >= STEADY_MS;
+        });
     }
     // When speech started after `since`, judged with everything heard up to now; 0 when there was none.
     speechSince(since) {

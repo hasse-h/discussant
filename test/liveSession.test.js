@@ -192,3 +192,68 @@ test('round 4: speech over hum that the server ignores is still a stall, and its
     assert.ok(stalls[0] > 44000 && stalls[0] <= 54000, String(stalls));
     assert.equal(gate.speechSince(0), 40000);
 });
+
+// Loud and soft syllables, 0.05-0.2, never quiet enough to show the background.
+const SYLLABLES = [0.12, 0.2, 0.07, 0.15, 0.05, 0.18, 0.1, 0.06, 0.16, 0.09, 0.19, 0.05, 0.13];
+const talking = t => SYLLABLES[(t / 100) % SYLLABLES.length];
+
+// Feeds 100 ms chunks for each [ms, level(t)] part; returns the gate and what push() said, per part.
+function hear(...parts) {
+    let t = 1000;
+    const gate = new SpeechGate({ now: () => t });
+    const heard = parts.map(([ms, level]) => {
+        const start = t;
+        const flags = [];
+        for (; t < start + ms; t += 100) flags.push(gate.push(level(t), 100));
+        return { start, flags };
+    });
+    return { gate, heard };
+}
+
+test('speech gate: unbroken speech is speech from the first chunk after a reset, however long it lasts', () => {
+    for (const gain of [0.4, 1, 2]) {
+        const { gate, heard } = hear([60000, t => gain * talking(t)]);
+        assert.ok(heard[0].flags.every(Boolean), `gain ${gain}`);
+        assert.ok(gate.speechSince(59000) > 0, `gain ${gain}`);
+    }
+    const { gate, heard } = hear([5000, talking]);
+    assert.ok(heard[0].flags.every(Boolean));
+    assert.equal(gate.speechSince(0), 1000);
+});
+
+test('speech gate: unbroken speech after silence or room tone stays speech', () => {
+    for (const background of [0, 0.004, 0.015]) {
+        const { heard } = hear([5000, () => background], [25000, talking]);
+        const { flags } = heard[1];
+        assert.ok(flags.every(Boolean), `background ${background}`);
+    }
+});
+
+test('speech gate: steady hum above the silence level is not speech once it is learned', () => {
+    for (const hum of [0.015, 0.03, 0.06, 0.1]) {
+        const { gate, heard } = hear([60000, t => hum * (1 + 0.1 * Math.sin(t))]);
+        assert.ok(!heard[0].flags.slice(20).some(Boolean), `hum ${hum}`);
+        assert.equal(gate.speechSince(0), 0, `hum ${hum}`);
+    }
+});
+
+test('speech gate: speech over hum is speech, and the hum after it is not', () => {
+    const hum = () => 0.02;
+    const { gate, heard } = hear([10000, hum], [8000, t => 0.02 + talking(t)], [5000, hum]);
+    const [before, speech, after] = heard;
+    assert.ok(!before.flags.slice(20).some(Boolean));
+    assert.ok(speech.flags.every(Boolean));
+    assert.ok(!after.flags.some(Boolean));
+    assert.equal(gate.speechSince(0), speech.start);
+    assert.equal(gate.speechSince(after.start - 1), 0);
+});
+
+test('speech gate: pauses between words do not break detection', () => {
+    for (const background of [0, 0.02]) {
+        // 300 ms between phrases of 1.2 s, for longer than the background is remembered
+        const inPause = t => t % 1500 >= 1200;
+        const { heard } = hear([5000, () => background], [40000, t => background + (inPause(t) ? 0 : talking(t))]);
+        const { start, flags } = heard[1];
+        flags.forEach((speech, i) => inPause(start + i * 100) || assert.ok(speech, `background ${background}, chunk ${i}`));
+    }
+});
