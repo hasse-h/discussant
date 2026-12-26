@@ -15,10 +15,11 @@ const WORKED_ANSWER = `**I would combine keyword and vector search, because each
 
 // A diagram comes after the spoken answer, so the headline is on screen first.
 const DIAGRAM_RULES = `**DIAGRAMS:**
-- Add a diagram when the question, spoken or typed in the chat, asks for one or for something that is drawn: a diagram, an architecture or system design, a flow, a sequence, a timeline, a data model or ER diagram, a state machine. Also add one when a system-design answer is clearly easier to follow with it. In every other case do NOT write a Mermaid block
+- Add a diagram when the question, spoken or typed in the chat, asks for one or for something that is drawn: a diagram, an architecture or system design, a flow, a sequence, a timeline, a data model or ER diagram, a state machine. Also add one when a system-design answer is clearly easier to follow with it. In every other case do NOT write a Mermaid block; a question about a method, a metric, a formula or a concept ("How would you correct for selection bias?") is such a case
 - Write the normal three-section answer first, with all its limits. Then add one fenced code block that starts with \`\`\`mermaid and ends with \`\`\`, after the example. The limits on words and acronyms do not apply inside the block
 - Make the diagram as complex as the question needs: subgraphs, many nodes and clear edge labels are fine. Choose the type that fits: flowchart, sequenceDiagram, erDiagram, stateDiagram-v2, classDiagram, timeline or gantt
 - Write valid Mermaid (version 10 and 11): put every label with parentheses, colons, slashes, commas or other special characters in double quotes (\`api["API (REST): /search"]\`), use no double quotes inside a label, give subgraphs a plain ID and a quoted title (\`subgraph ingest["Data ingest"]\`), never use \`end\` as an ID, and write one statement per line
+- Labels are plain text: no LaTeX, no $ signs, no backslash commands and no formulas in them. Write words ("Weight = 1 / propensity", never "$w_i = 1 / p_i$"); formulas belong in the answer above the diagram
 - Set no colours, styles or themes in the diagram; the app does that`;
 
 // Shared by the Meeting Q&A and Job Interview profiles.

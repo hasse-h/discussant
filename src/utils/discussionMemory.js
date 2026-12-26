@@ -17,7 +17,7 @@ const SOCIAL =
 const OK = '(ok|okay|alright|all right|fine|good|clear|clearly|well|properly|now)';
 const CHECK_IN = new RegExp(
     `^(${[
-        `(can|could|do|did) (you|everyone|everybody) (all |both |guys |still |also )*(hear|see|catch)( (me|us|that|this|him|her|both of us|all of us|everyone|(my|our|the) (screen|slides?|video)))?( ${OK})*`,
+        `(can|could|do|did) (you|everyone|everybody) (all |both |guys |still |also )*(hear|see|catch)( and (hear|see))?( (me|us|us both|us all|that|this|him|her|both of us|all of us|everyone|(my|our|the) (screen|slides?|video)))?( ${OK})*`,
         `(am i|are we) (still )?(audible|visible|muted|on mute|coming through|breaking up|${OK})( ${OK})*`,
         `is (my|our|the) (audio|sound|mic|microphone|video|camera|connection|line|screen) (still )?(audible|visible|working|coming through|${OK})( ${OK})*`,
         `are you (all |both |still )*(there|here|with (me|us)|ready|muted|on mute|back|comfortable|${OK})( to (start|begin|go|continue))?`,
@@ -33,6 +33,60 @@ const CHECK_IN = new RegExp(
     ].join('|')})[\\s.!?,]*$`,
     'i'
 );
+// Greetings, goodbyes and questions about the weekend or the trip. Each must match the whole clause here, too.
+const OCCASION =
+    '(christmas|xmas|holidays?|new year|easter|midsummer|weekend|week|break|vacation|summer|trip|flight|journey|day|morning|afternoon|evening)( eve| break| holidays?)?';
+const NICE = '(good|nice|great|lovely|pleasant|relaxing|quiet|merry|fun|safe)';
+const TAIL = '( (with (the |your )?(family|kids|children|friends)|so far|today|off|over there|there|here|at home))*';
+const SOCIAL_TALK = new RegExp(
+    `^(${[
+        `((it's|it is) )?((so|very|really) )?(nice|good|great|lovely|(a )?pleasure) to (meet|see|have) you( (all|both|again|too|here|today))*`,
+        `(many )?(thanks|thank you)( (so much|very much|a lot|again))? for (making (the |some )?time|(your|the) time|taking (the |some )?time|joining( us)?|coming( in)?|waiting|your patience|having (me|us))( (today|tonight))?`,
+        `(i|we) hope (you are|you're|you) (doing |keeping )?(well|okay|fine)`,
+        `((i|we) hope you had|did you have|have you had|had) (a |an )?(${NICE} )?${OCCASION}${TAIL}`,
+        `did you enjoy (the|your) ${OCCASION}${TAIL}`,
+        `how (was|were|is|are) (the|your) (${OCCASION}|weather|family|kids)${TAIL}`,
+        `how's (the|your) (${OCCASION}|weather|family)${TAIL}`,
+        `(do you have )?any (${NICE} |big )?plans for (the |your )?${OCCASION}`,
+        `did you (get|do) (up to )?anything (${NICE}|special)( (over|for|at|on) (the )?${OCCASION})?`,
+        `did you find (the|our) (office|building|place|link|address)( (okay|ok|alright|easily))?`,
+        `where are you (calling|joining|dialling|dialing)( in)? from( today)?`,
+        `(merry christmas|happy (new year|holidays|easter))( to you)?( (all|both|too))?`,
+        `(that's|that is) (all|it|everything)( from (us|me|our side|my side))?( for)?( (today|now))?`,
+        `(we'll|we will|i'll|i will) be in touch( (soon|shortly))?`,
+        `(good)?bye( bye)?( for now)?|see you( (soon|later|then))?|take care`,
+    ].join('|')})[\\s.!?,]*$`,
+    'i'
+);
+// Case matters: "Hi Hasse" is a greeting, "Hi explain that" is not.
+const GREETING =
+    /^([Hh]i|[Hh]ello|[Hh]ey|[Gg]ood (morning|afternoon|evening|day))( (there|all|both|everyone|everybody|again|\p{Lu}\p{L}+)){0,3}[\s.!?,]*$/u;
+const NAME_ONLY = /^\p{Lu}\p{L}+[.,!]*$/u;
+
+// SOCIAL has open endings ("let me know ..."), which can hide a request in a longer clause.
+const MAX_SOCIAL_WORDS = 5;
+const isSocialClause = clause =>
+    CHECK_IN.test(clause) ||
+    (SOCIAL.test(clause) && clause.trim().split(/\s+/).length <= MAX_SOCIAL_WORDS) ||
+    SOCIAL_TALK.test(clause) ||
+    GREETING.test(clause);
+
+// A whole turn of small talk: nothing in it is about the meeting's subject. One other clause makes it a normal turn.
+function isSmallTalkTurn(text) {
+    const clauses = (text || '')
+        .replace(/[\u2018\u2019]/g, "'")
+        .trim()
+        .split(/(?<=[,;.!?])\s+/)
+        .filter(Boolean);
+    let social = 0;
+    for (const clause of clauses) {
+        const rest = clause.replace(LEAD_FILLER, '');
+        if (isSocialClause(clause) || (rest && isSocialClause(rest))) social++;
+        else if (rest && !NAME_ONLY.test(clause)) return false;
+    }
+    return social > 0;
+}
+
 const isSmallTalk = clause => SOCIAL.test(clause) || CHECK_IN.test(clause);
 
 function isQuestionClause(clause) {
@@ -225,4 +279,4 @@ class DiscussionMemory {
 
 const discussionMemory = new DiscussionMemory();
 
-module.exports = { DiscussionMemory, discussionMemory, isQuestion, isMidSentence, SUGGESTED_LABEL };
+module.exports = { DiscussionMemory, discussionMemory, isQuestion, isSmallTalkTurn, isMidSentence, SUGGESTED_LABEL };

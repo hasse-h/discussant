@@ -3,6 +3,7 @@
 
 const HEDGE_MS = 2000; // no visible token after this long: start a second model beside the first
 const HEAVY_HEDGE_MS = 1200; // the same for a question the first model will think about for long
+const HEDGE_ESCALATE_MS = 1000; // the backup shows nothing for this long either: start one more small model
 const STALL_MS = 30000; // a stream that sends nothing for this long is dead; without a limit it would block the queue for good
 const ANSWER_TIMEOUT_MS = 45000; // nothing to show after this long, over all models: the moment to answer has passed
 
@@ -101,12 +102,17 @@ async function* streamWithDeadline(open, ms, signal) {
  * rest of the pool in hedgeOrder. Both lanes share the pool, so no model is asked twice.
  * A lane wins with its first text that cannot be a silence signal, or by ending cleanly; every other lane is aborted then.
  * Silence from a fast model does not win: whether to answer is up to the chosen model, unless that one fails.
+ * When the backup is silent or slow as well (HEDGE_ESCALATE_MS), one more fast model gets a lane of its own.
+ * The text of a backup is kept back, not shown, while the first lane is still working and
+ *   - primaryDecides is set: the turn may need no answer, and small models answer small talk; or
+ *   - holdHedgeMs since the start have not passed: the better model gets that long to come first.
  *
  * opts: { models, hedgeOrder?, fastModels?, attempts?, buildRequest(model, signal, { useCache, hedge }) -> { request, cached },
  *         open(request) -> stream, signal, isHeld(text), acceptEmpty?, onText(text), onCacheRejected?(model, error),
- *         onFastUnavailable?(model), hedgeMs?, stallMs?, answerTimeoutMs?, retryDelayMs? }
+ *         onFastUnavailable?(model), onHedgeSilence?(), primaryDecides?, holdHedgeMs?, hedgeMs?, escalateMs?, stallMs?, answerTimeoutMs?, retryDelayMs? }
  * Resolves to { text, model, error, raced, hedgeWon, cached, firstTokenAt }; `error` is null for a complete answer.
- * `attempts` is filled as models are asked: { model, hedge, startedMs, error? }.
+ * `attempts` is filled as models are asked: { model, hedge, startedMs, firstTokenMs?, visibleMs?, endedMs?, silent?, error? },
+ * all times since the start of the race. visibleMs is the first text that could be shown, whether or not it was.
  */
 async function raceModels({
     models,
@@ -121,7 +127,11 @@ async function raceModels({
     onText,
     onCacheRejected = () => {},
     onFastUnavailable = () => {},
+    onHedgeSilence = () => {},
+    primaryDecides = false,
+    holdHedgeMs = 0,
     hedgeMs = HEDGE_MS,
+    escalateMs = HEDGE_ESCALATE_MS,
     stallMs = STALL_MS,
     answerTimeoutMs = ANSWER_TIMEOUT_MS,
     retryDelayMs = 400,
@@ -133,6 +143,9 @@ async function raceModels({
     const running = [];
     let winner = null;
     let fatal = null; // ends the race for every lane
+    let primaryDone = false; // the first lane has run out of models
+    let escalated = false;
+    const sinceStart = () => Date.now() - startedAt;
 
     const stopLanes = except => {
         for (const lane of lanes) if (lane !== except) lane.controller.abort();
@@ -144,15 +157,22 @@ async function raceModels({
     const claim = lane => {
         if (!winner) {
             winner = lane;
-            clearTimeout(hedgeTimer);
-            clearTimeout(answerTimer);
+            clearTimers();
             stopLanes(lane);
         }
         return winner === lane;
     };
+    const mayWin = lane => !lane.hedge || primaryDone || (!primaryDecides && sinceStart() >= holdHedgeMs);
+    const hasVisibleText = lane => !lane.error && !isHeld(lane.text);
+    // Shows the text of a backup that was kept back, once nothing stands in its way any more.
+    const releaseHeld = () => {
+        if (winner || fatal || signal.aborted) return;
+        const lane = lanes.find(l => l.hedge && hasVisibleText(l) && mayWin(l));
+        if (lane && claim(lane)) onText(lane.text);
+    };
 
     // True when the lane has its result, false when the next model should be tried.
-    async function attempt(lane, laneSignal, useCache) {
+    async function attempt(lane, laneSignal, useCache, attempted) {
         const controller = new AbortController(); // ends the request itself when it is given up
         const requestSignal = AbortSignal.any([laneSignal, controller.signal]);
         lane.text = '';
@@ -167,8 +187,13 @@ async function raceModels({
                 const t = chunkText(chunk);
                 if (!t) continue;
                 lane.firstTokenAt ??= Date.now();
+                attempted.firstTokenMs ??= sinceStart();
                 lane.text += t;
-                if (winner !== lane && isHeld(lane.text)) continue;
+                if (winner !== lane) {
+                    if (isHeld(lane.text)) continue;
+                    attempted.visibleMs ??= sinceStart();
+                    if (!mayWin(lane)) continue;
+                }
                 if (!claim(lane)) return true;
                 onText(lane.text);
             }
@@ -179,10 +204,16 @@ async function raceModels({
                 throw Object.assign(new Error('No answer produced'), { empty: true });
             }
             lane.error = null;
-            if (winner !== lane && fastModels.includes(lane.model) && isHeld(lane.text)) return true;
-            claim(lane);
+            attempted.silent = isHeld(lane.text);
+            if (winner !== lane && attempted.silent && fastModels.includes(lane.model)) {
+                onHedgeSilence();
+                escalate(); // no use for a question that needs an answer
+                return true;
+            }
+            if (attempted.silent || mayWin(lane)) claim(lane);
             return true;
         } finally {
+            attempted.endedMs = sinceStart();
             controller.abort();
         }
     }
@@ -191,12 +222,12 @@ async function raceModels({
         const laneSignal = AbortSignal.any([signal, lane.controller.signal]);
         for (; lane.model; lane.model = nextModel(lane)) {
             const isFast = fastModels.includes(lane.model);
-            const attempted = { model: lane.model, hedge: lane.hedge, startedMs: Date.now() - startedAt };
+            const attempted = { model: lane.model, hedge: lane.hedge, startedMs: sinceStart() };
             attempts.push(attempted);
             let useCache = true;
             for (let tries = 1; tries <= 2;) {
                 try {
-                    await attempt(lane, laneSignal, useCache);
+                    await attempt(lane, laneSignal, useCache, attempted);
                     return;
                 } catch (e) {
                     if (laneSignal.aborted) return;
@@ -224,15 +255,31 @@ async function raceModels({
         }
     }
 
-    const startLane = (model, hedge) => {
-        const lane = { model, hedge, text: '', error: null, cached: false, usedCache: false, firstTokenAt: null, controller: new AbortController() };
+    const startLane = (model, hedge, fastOnly = false) => {
+        const lane = {
+            model,
+            hedge,
+            fastOnly,
+            text: '',
+            error: null,
+            cached: false,
+            usedCache: false,
+            firstTokenAt: null,
+            controller: new AbortController(),
+        };
         lanes.push(lane);
-        running.push(runLane(lane));
+        running.push(
+            runLane(lane).then(() => {
+                if (lane.hedge) return;
+                primaryDone = true;
+                releaseHeld();
+            })
+        );
     };
 
     function nextModel(lane) {
         if (!lane.hedge) return pool.shift();
-        if (fast.length) return fast.shift();
+        if (fast.length || lane.fastOnly) return fast.shift();
         const quickest = hedgeOrder.find(m => pool.includes(m)) ?? pool[0];
         if (quickest) pool.splice(pool.indexOf(quickest), 1);
         return quickest;
@@ -241,17 +288,28 @@ async function raceModels({
     const hedge = () => {
         if (winner || fatal || signal.aborted) return;
         startLane(nextModel({ hedge: true }) ?? lanes[0].model ?? models[0], true); // the same model again only when there is no other
+        escalateTimer = setTimeout(escalate, escalateMs);
+        escalateTimer.unref?.();
     };
+    function escalate() {
+        if (escalated || primaryDecides || winner || fatal || signal.aborted || !fast.length) return;
+        if (lanes.some(l => l.hedge && hasVisibleText(l))) return;
+        escalated = true;
+        startLane(fast.shift(), true, true);
+    }
+    let escalateTimer = null;
+    const holdTimer = holdHedgeMs > 0 ? setTimeout(releaseHeld, holdHedgeMs + 1) : null; // +1: timers may fire a moment early
     const hedgeTimer = hedgeMs > 0 && Number.isFinite(hedgeMs) ? setTimeout(hedge, hedgeMs) : null;
     const answerTimer = setTimeout(() => end(timeoutError()), answerTimeoutMs);
-    hedgeTimer?.unref?.();
-    answerTimer.unref?.();
+    for (const timer of [hedgeTimer, holdTimer, answerTimer]) timer?.unref?.();
+    function clearTimers() {
+        for (const timer of [hedgeTimer, escalateTimer, holdTimer, answerTimer]) clearTimeout(timer);
+    }
     try {
         startLane(pool.shift(), false);
         for (let i = 0; i < running.length; i++) await running[i]; // a hedge may be added while waiting
     } finally {
-        clearTimeout(hedgeTimer);
-        clearTimeout(answerTimer);
+        clearTimers();
         stopLanes();
     }
 
@@ -272,6 +330,7 @@ async function raceModels({
 module.exports = {
     HEDGE_MS,
     HEAVY_HEDGE_MS,
+    HEDGE_ESCALATE_MS,
     STALL_MS,
     ANSWER_TIMEOUT_MS,
     chunkText,

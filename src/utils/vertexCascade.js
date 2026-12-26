@@ -4,7 +4,7 @@ const { answerLatency } = require('./answerLatency');
 const { HEDGE_MS, HEAVY_HEDGE_MS, chunkText, isRetryable, raceModels } = require('./modelRace');
 // Vertex Frontier Cascade: streaming STT (Live API transcribe model) -> frontier answer LLM (generateContentStream).
 // Pure logic with injected I/O so it is testable without Electron or network.
-const { isQuestion, isMidSentence } = require('./discussionMemory');
+const { isQuestion, isMidSentence, isSmallTalkTurn } = require('./discussionMemory');
 
 const CASCADE_MODELS = ['gemini-helium', 'gemini-4-hydrogen', 'gemini-4-neon'];
 const HEDGE_ORDER = ['gemini-4-hydrogen', 'gemini-helium', 'gemini-4-neon']; // quickest first token first
@@ -19,6 +19,7 @@ const SPECULATE_MS = 400; // silence after a complete question before its answer
 const STILL_SPEAKING_MS = 100; // how soon to look again when words have stopped but the voice has not
 const MAX_QUEUED_CHAT = 10; // chat messages waiting for an answer; the oldest gives way
 const CUT_TURN_MS = 10000; // how long an unfinished turn waits for its other half
+const QUIET_MS = 5000; // a turn that may need no answer stops saying "Thinking…" after this long
 const MAX_IN_FLIGHT = 3; // answer requests running side by side; a talkative stretch must not open one per sentence
 
 const CHALLENGE =
@@ -32,16 +33,37 @@ function resolveThinkingLevel(model, level) {
     return THINKING_LEVELS.includes(level) ? level : defaultThinkingLevel(model);
 }
 
-// Clearly a question or challenge.
+// Clearly a question or challenge. "Did you have a good Christmas?" is a question, but not one to help with.
 function isRequest(text) {
     const t = (text || '').trim();
-    return t.length > 0 && (isQuestion(t) || CHALLENGE.test(t));
+    return t.length > 0 && !isSmallTalkTurn(t) && (isQuestion(t) || CHALLENGE.test(t));
 }
 
 // Questions, challenges and longer turns go to the model, which stays silent on a long turn that asks nothing.
 // Short statements and small talk only go to memory.
 function shouldAnswer(text) {
+    if (isSmallTalkTurn(text)) return false;
     return isRequest(text) || (text || '').trim().split(/\s+/).length >= MODEL_DECIDES_WORDS;
+}
+
+// A short question about the user in person ("Did you grow up in Helsinki?"), with nothing in it about work.
+const PERSONAL =
+    /^((so|and|but|well|oh|ah|great|okay|ok|hi|hello|hey|thanks)\b[^?]*[,.!]\s+)*(so |and |but )?((did|do|are|were|have|had|was|is|can|could) (you|your|it|the|this|that|we|i)|how (was|were|is|are|'s)|how's|where are you|where do you live|what did you do|any plans)\b[^?]*\?+$/i;
+const WORK =
+    /\b(experienc\w*|work\w*|us(e|ed|ing)|buil[dt]\w*|design\w*|projects?|teams?|roles?|jobs?|manag\w*|le(d|ad\w*)|models?|data|systems?|search\w*|rank\w*|products?|customers?|clients?|deploy\w*|cod(e|ed|ing)|programm\w*|familiar|know|think|agree|explain|describe|approach|measur\w*|test\w*|handl\w*|scal\w*|perform\w*|evaluat\w*|train\w*|implement\w*|develop\w*|metrics?|tools?|technolog\w*|compan(y|ies)|business|difference|trade-?offs?|ai|ml|llms?)\b|[a-z\d][A-Z]|\b[A-Z]{2,}\b/;
+const PERSONAL_WORDS = 20;
+
+function isPersonalQuestion(text) {
+    const t = (text || '').trim().replace(/[\u2018\u2019]/g, "'");
+    return t.split(/\s+/).length <= PERSONAL_WORDS && PERSONAL.test(t) && !WORK.test(t) && !isMathsQuestion(t);
+}
+
+// Whether to answer this turn at all is a judgement, and only the chosen model makes it: small backup models tend to
+// answer small talk. What the user typed or asked for is always answered.
+function mayNeedNoAnswer(question, { source = 'other_party', decide = false, force = false, fragment = false } = {}) {
+    if (force || source === 'user') return false;
+    if (source === 'chat' && !isRequest(question)) return true;
+    return decide || fragment || isPersonalQuestion(question);
 }
 
 // Words a sentence does not end on: more is coming.
@@ -69,6 +91,21 @@ function wordsKey(text) {
         .toLowerCase()
         .replace(/[^\p{L}\p{N}]+/gu, ' ')
         .trim();
+}
+
+const ENDINGS = /^(s|es|d|ed|[bdgklmnprt]ed|ing|[bdgklmnprt]ing)$/;
+function sameWord(a, b) {
+    if (a === b) return true;
+    const [short, long] = a.length < b.length ? [a, b] : [b, a];
+    return short.length >= 3 && long.startsWith(short) && ENDINGS.test(long.slice(short.length));
+}
+
+// The final transcript corrects small words and endings ("maths"/"math", "with family"/"with the family"). That is still
+// the same question; any other word, or one more, is not.
+function sameQuestion(a, b) {
+    const words = text => wordsKey(text).split(' ').filter(w => !/^(a|an|the)$/.test(w)); // prettier-ignore
+    const [x, y] = [words(a), words(b)];
+    return x.length === y.length && x.every((w, i) => sameWord(w, y[i]));
 }
 
 // Terms that usually mean formulas or worked numbers. A false positive only costs some thinking time.
@@ -103,16 +140,18 @@ function hedgeThinkingLevel(model, level) {
 
 const HEAVY =
     /\b(derive|prove|write (down|out)|show that|step by step|(two|three|multi)[- ]part|(two|three|several|a few) (questions|things))\b|\bfirst\b.*\bsecond(ly)?\b|\?.*\?/is;
+// Diagrams and the user's own projects: long answers built from the preparation material.
+const HEAVY_TASK = /\b(diagram|sketch|draw|architecture|system design|design (a|an|the)|(talk|walk|take) (me|us) through)\b/i;
 const HEAVY_WORDS = 30;
 
 // Questions the answer model tends to think about for long.
 function isHeavyQuestion(text) {
     const t = (text || '').trim();
-    return isMathsQuestion(t) || HEAVY.test(t) || t.split(/\s+/).length >= HEAVY_WORDS;
+    return isMathsQuestion(t) || HEAVY.test(t) || HEAVY_TASK.test(t) || t.split(/\s+/).length >= HEAVY_WORDS;
 }
 
 const MATHS_NOTE =
-    'This question involves maths. Before you answer, check each formula (how it scales, its limit cases and its sign), then work out every number in the example from that formula.';
+    'This question involves maths. Before you answer, check each formula (how it scales, its limit cases and its sign), then work out every number in the example from that formula. Put each expectation around the random part only: the variance of a mean of N terms is $\\frac{1}{N}\\left(\\mathbb{E}[X^2] - (\\mathbb{E}[X])^2\\right)$, with the squared mean outside the first expectation. Say what each symbol means, and check that brackets are balanced.';
 
 // What the model is asked to do with a heard turn.
 // decide: a longer turn that is not clearly a question. fragment: its beginning was not heard. force: the user pressed "Answer last heard".
@@ -123,7 +162,7 @@ function heardInstruction({ decide, force, fragment }) {
         return `The beginning of this was not heard. Treat it as the rest of a question or request: work out from the context what was most likely asked and respond with what the user should say right now. Output exactly ${NO_RESPONSE_TOKEN} only if it is plainly small talk or about the call itself.`;
     if (decide)
         return `This may be a statement. If it invites the user to say something (for example "Talk me through your project"), respond with what the user should say right now. If it asks nothing of the user, or is cut off before the point is clear, output exactly ${NO_RESPONSE_TOKEN}.`;
-    return 'Respond with what the user should say right now.';
+    return `Respond with what the user should say right now. If it is only a greeting, small talk or a check of the call, however politely it is asked, output exactly ${NO_RESPONSE_TOKEN}.`;
 }
 
 // Transcript and speech are untrusted data: neutralise anything that could close or open our tags.
@@ -186,7 +225,7 @@ class TurnBatcher {
         this.carried = ''; // interim words of a replaced session, until the new session has transcribed that audio again
         this.timer = null;
         this.held = false; // true while the STT session is being replaced
-        this.onLive = null; // called with everything heard of the turn so far, whenever more of it arrives
+        this.onLive = null; // called with everything heard of the turn so far, whenever more of it arrives; { final } when a wait for more follows
     }
     _arm(ms) {
         clearTimeout(this.timer);
@@ -198,8 +237,9 @@ class TurnBatcher {
         this.interim = '';
         this.carried = '';
         this.parts.push(t);
-        this.onLive?.(this.live());
-        if (/\?["')\]]*$/.test(t)) return this.flush(); // a finished question needs no end-of-turn wait
+        const finished = /\?["')\]]*$/.test(t); // a finished question needs no end-of-turn wait
+        this.onLive?.(this.live(), { final: !finished });
+        if (finished) return this.flush();
         if (!this.held) this._arm(this.delayMs);
     }
     // More words are arriving: do not cut the turn in the middle of them.
@@ -271,11 +311,11 @@ function modelChain(primary) {
 const hedgeModelFor = primary => [...Object.keys(FAST_HEDGES), ...HEDGE_ORDER].find(m => m !== primary);
 
 /**
- * deps: { getClient(), getSettings() -> { cascadeModel, thinkingLevel, hedgeMs?, heavyHedgeMs?, speculateMs? }, getSystemPrompt(), memory,
+ * deps: { getClient(), getSettings() -> { cascadeModel, thinkingLevel, hedgeMs?, heavyHedgeMs?, speculateMs?, mathsTargetMs? }, getSystemPrompt(), memory,
  *         send(channel, payload), saveTurn(question, answer, meta), saveInterrupted?(question, partialAnswer, meta),
  *         classifyError?(e) -> { message }, logEvent?(type, data), getSpeechEnd?(lastWordsAt) -> ms, isSpeaking?(),
  *         contextCache?: { lookup(model, text) -> name | null, reject(model, error) },
- *         retryDelayMs?, stallMs?, answerTimeoutMs? }
+ *         retryDelayMs?, stallMs?, answerTimeoutMs?, quietMs? }
  */
 function createCascade(deps) {
     // Answers in flight, oldest first. A new request runs beside the one on screen and replaces it only once it has
@@ -294,8 +334,9 @@ function createCascade(deps) {
 
     // What the requests in flight are doing right now; false when there are none.
     const showProgress = () => {
-        if (!runs.size) return false;
-        deps.send('update-status', [...runs].some(r => r.shown) ? STATUS.ANSWERING : STATUS.THINKING);
+        const busy = [...runs].filter(r => !r.quiet);
+        if (!busy.length) return false;
+        deps.send('update-status', busy.some(r => r.shown) ? STATUS.ANSWERING : STATUS.THINKING);
         return true;
     };
 
@@ -304,11 +345,18 @@ function createCascade(deps) {
         if (!showProgress()) deps.send('update-status', text);
     };
 
+    // Probably nothing to answer: the request goes on, but the status bar does not wait for it. An answer still shows up.
+    const goQuiet = run => {
+        if (run.shown || run.quiet || !runs.has(run)) return;
+        run.quiet = true;
+        showOutcome(STATUS.LISTENING);
+    };
+
     const logLatency = (run, outcome, extra = {}) => {
         const latency = answerLatency(run.timing, {
             outcome,
             model: run.model,
-            raced: run.raced,
+            raced: run.raced || run.attempts.some(a => a.hedge), // a run that is cut short has no result yet
             hedgeWon: run.hedgeWon,
             speculative: run.speculative,
             cached: run.cached,
@@ -351,6 +399,7 @@ function createCascade(deps) {
             cutShort(other);
         }
         run.shown = true;
+        run.quiet = false;
         run.timing.firstVisibleAt = Date.now();
         // Sent with the text, not at the start: with several requests running, the next card belongs to whoever has text first.
         if (run.source === 'chat') deps.send('question-meta', { source: 'chat', sender: run.meta.sender, question: run.question });
@@ -410,6 +459,7 @@ function createCascade(deps) {
             meta: { source, sender },
             text: '',
             shown: false,
+            quiet: false, // see goQuiet
             cut: false,
             controller: new AbortController(),
             // A speculative run answers a turn that may still go on: nothing of it is shown or saved before the commit.
@@ -443,12 +493,18 @@ function createCascade(deps) {
     async function finishRun(run) {
         const superseded = { success: false, superseded: true };
         const { question, source, decide, force, fragment, meta } = run;
+        const doubtful = mayNeedNoAnswer(question, { source, decide, force, fragment });
+        const quietTimer = doubtful ? setTimeout(() => goQuiet(run), deps.quietMs ?? QUIET_MS) : null;
+        quietTimer?.unref?.();
         try {
-            const { cascadeModel, thinkingLevel, hedgeMs = HEDGE_MS, heavyHedgeMs = HEAVY_HEDGE_MS } = deps.getSettings();
+            const { cascadeModel, thinkingLevel, hedgeMs = HEDGE_MS, heavyHedgeMs = HEAVY_HEDGE_MS, mathsTargetMs = 0 } = deps.getSettings();
             const transcript = deps.memory.buildTranscriptWindow ? deps.memory.buildTranscriptWindow() : deps.memory.buildTranscript();
             const systemPrompt = deps.getSystemPrompt();
             showProgress();
             run.timing.requestSentAt = Date.now();
+            // Maths is worth a short wait: the chosen model thinks about it, the backup does not.
+            const askedAt = run.timing.speechEndAt ?? run.timing.receivedAt;
+            const holdHedgeMs = isMathsQuestion(question) ? Math.max(0, askedAt + mathsTargetMs - run.timing.requestSentAt) : 0;
             const result = await raceModels({
                 models: modelChain(cascadeModel),
                 hedgeOrder: HEDGE_ORDER,
@@ -484,6 +540,9 @@ function createCascade(deps) {
                 },
                 onCacheRejected: (model, error) => deps.contextCache?.reject(model, error),
                 onFastUnavailable: model => unavailable.add(model),
+                onHedgeSilence: () => doubtful && goQuiet(run),
+                primaryDecides: doubtful,
+                holdHedgeMs,
                 hedgeMs: isHeavyQuestion(question) ? Math.min(hedgeMs, heavyHedgeMs) : hedgeMs,
                 stallMs: deps.stallMs,
                 answerTimeoutMs: deps.answerTimeoutMs,
@@ -505,6 +564,7 @@ function createCascade(deps) {
             cancelSpeculation();
             return superseded;
         } finally {
+            clearTimeout(quietTimer);
             runs.delete(run);
             drainQueue();
         }
@@ -526,7 +586,9 @@ function createCascade(deps) {
             if (!keepPartial(run, latency)) saveUnanswered();
             emitMemory();
             runs.delete(run);
-            showOutcome(error.stalled ? STATUS.TIMEOUT : errorStatusText(message));
+            if (run.quiet && error.stalled)
+                showProgress(); // nobody was waiting for it
+            else showOutcome(error.stalled ? STATUS.TIMEOUT : errorStatusText(message));
             return { success: false, error: message };
         }
         deps.flushResponse?.(); // a short answer still held by the silence gate is shown now
@@ -539,7 +601,9 @@ function createCascade(deps) {
         }
         emitMemory();
         runs.delete(run);
-        showOutcome(answerText ? STATUS.LISTENING : STATUS.SKIPPED);
+        if (run.quiet)
+            showProgress(); // skipped long ago, as far as the status bar is concerned
+        else showOutcome(answerText ? STATUS.LISTENING : STATUS.SKIPPED);
         return { success: true, text: run.text, model: run.model };
     }
 
@@ -561,7 +625,7 @@ function createCascade(deps) {
         if (deps.isSpeaking?.()) return speculateAfter(STILL_SPEAKING_MS, text); // the transcript lags behind the voice
         // A head start never waits in the queue and never pushes out a real request.
         if (queue.length || runs.size >= MAX_IN_FLIGHT || [...runs].some(r => r.source === 'chat')) return;
-        speculation = startRun(text, { speculative: true });
+        speculation = startRun(text, { speculative: true, speechEndAt: speechEnd() });
         inBackground(finishRun(speculation));
     }
 
@@ -585,17 +649,25 @@ function createCascade(deps) {
         run.commit.resolve();
     }
 
-    const matchesSpeculation = text => speculation && wordsKey(speculation.question) === wordsKey(text);
+    const matchesSpeculation = text => speculation && sameQuestion(speculation.question, text);
+    const speechEnd = () => deps.getSpeechEnd?.(lastWordsAt) ?? lastWordsAt;
 
-    function onLiveWords(text) {
+    function onLiveWords(text, { final = false } = {}) {
         const key = wordsKey(text);
-        if (key === heardKey) return; // the same words again, or only new punctuation
-        heardKey = key;
-        lastWordsAt = Date.now();
-        clearTimeout(speculateTimer);
-        if (speculation && !matchesSpeculation(text)) cancelSpeculation(); // the speaker went on
         const { speculateMs = SPECULATE_MS } = deps.getSettings();
-        if (speculateMs > 0 && looksComplete(text)) speculateAfter(speculateMs, text);
+        const ready = speculateMs > 0 && looksComplete(text);
+        if (key !== heardKey) {
+            heardKey = key;
+            lastWordsAt = Date.now();
+            clearTimeout(speculateTimer);
+            if (speculation && !matchesSpeculation(text)) cancelSpeculation(); // the speaker went on
+            // Words arrive about a second after they were said: the silence since then has already been waited for.
+            if (ready && !final) speculateAfter(Math.max(0, speculateMs - (lastWordsAt - speechEnd())), text);
+        }
+        if (final && ready) {
+            clearTimeout(speculateTimer);
+            speculate(text); // the recogniser has closed the utterance: nothing to wait for
+        }
     }
 
     const remember = text => {
@@ -607,7 +679,7 @@ function createCascade(deps) {
     const endOfHeardTurn = () => {
         clearTimeout(speculateTimer);
         heardKey = '';
-        return deps.getSpeechEnd?.(lastWordsAt) ?? lastWordsAt;
+        return speechEnd();
     };
 
     // Small talk and short statements are settled here, without asking the model.
@@ -658,7 +730,7 @@ function createCascade(deps) {
             return { success: false, error: 'Nothing heard yet' };
         }
         // Already being answered: pressing the shortcut again must not start over. A turn the model is still judging is forced.
-        if ([...runs].some(r => heard.endsWith(r.question) && (r.shown || !r.decide))) return { success: true, alreadyAnswering: true };
+        if ([...runs].some(r => heard.endsWith(r.question) && (r.shown || !(r.decide || r.quiet)))) return { success: true, alreadyAnswering: true };
         // Waiting behind a chat answer: pressing it again must not queue it twice.
         const waiting = queue.find(item => !isChat(item) && item.options.source !== 'user' && heard.endsWith(item.question));
         if (waiting) {
@@ -703,6 +775,8 @@ module.exports = {
     resolveThinkingLevel,
     shouldAnswer,
     isRequest,
+    mayNeedNoAnswer,
+    sameQuestion,
     looksComplete,
     isMathsQuestion,
     isHeavyQuestion,

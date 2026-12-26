@@ -47,6 +47,53 @@
             .replace(/\r\n?/g, '\n')
             .trim();
 
+    // ---- Labels are drawn as plain SVG text: LaTeX in them would show as "\\frac{1}{N}", so it is written out ----
+
+    const SYMBOLS = {
+        cdot: '·', times: '×', div: '÷', pm: '±', sum: '∑', prod: '∏', int: '∫', partial: '∂', nabla: '∇', infty: '∞',
+        leq: '≤', le: '≤', geq: '≥', ge: '≥', neq: '≠', ne: '≠', approx: '≈', sim: '~', propto: '∝', in: '∈',
+        to: '→', rightarrow: '→', leftarrow: '←', Rightarrow: '⇒', ldots: '…', dots: '…', cdots: '…',
+        mid: ' given ', ell: 'l', lvert: '|', rvert: '|', lbrace: '', rbrace: '', quad: ' ', qquad: ' ', left: '', right: '',
+        alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', varepsilon: 'ε', eta: 'η', theta: 'θ', kappa: 'κ', lambda: 'λ', mu: 'μ',
+        pi: 'π', rho: 'ρ', sigma: 'σ', tau: 'τ', phi: 'φ', varphi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω',
+        Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Pi: 'Π', Sigma: 'Σ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
+    }; // prettier-ignore
+    const WRAPPERS = 'text|textbf|textit|mathrm|mathbf|mathit|mathsf|mathcal|mathbb|boldsymbol|operatorname|hat|bar|tilde|vec|overline|underline';
+    const LATEX_COMMAND = new RegExp(`\\\\(${WRAPPERS}|[dt]?frac|sqrt|${Object.keys(SYMBOLS).join('|')})(?![a-zA-Z])`);
+    const grouped = t => (/[\s+\-·×/=]/.test(t.trim()) ? `(${t.trim()})` : t.trim());
+
+    function plainMath(latex) {
+        let t = latex.replace(/\\\\(?=[a-zA-Z,;:!{}|])/g, '\\'); // models escape the backslash inside a quoted label
+        for (let before = ''; before !== t;) {
+            before = t;
+            t = t
+                .replace(new RegExp(`\\\\(?:${WRAPPERS})\\s*\\{([^{}]*)\\}`, 'g'), '$1')
+                .replace(/([_^])\{([^{}]*)\}/g, (_, mark, inner) => mark + grouped(inner))
+                .replace(/\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, (_, a, b) => `(${grouped(a)} / ${grouped(b)})`)
+                .replace(/\\sqrt\s*\{([^{}]*)\}/g, (_, a) => `√(${a.trim()})`);
+        }
+        return t
+            .replace(/\\([{}|])/g, '$1')
+            .replace(/\\[,;:!]/g, ' ')
+            .replace(/\\([a-zA-Z]+)/g, (_, name) => SYMBOLS[name] ?? (new RegExp(`^(${WRAPPERS})$`).test(name) ? '' : name))
+            .replace(/[{}]/g, '')
+            .replace(/ {2,}/g, ' ')
+            .trim()
+            .replace(/^\(([^()]*)\)$/, '$1'); // a fraction that stands alone needs no brackets
+    }
+
+    // As in Markdown maths: no space inside the dollars and no digit behind them, so "$5 to $10" stays an amount of money.
+    const INLINE_MATH = /\$\$([^$"\n]+)\$\$|\$(?!\s)([^$"\n]*[^$"\s])\$(?!\d)|\\{1,2}\(([^"\n]+?)\\{1,2}\)/g;
+
+    function plainLabels(source) {
+        return String(source ?? '')
+            .replace(INLINE_MATH, (whole, display, inline, paren) => {
+                const latex = display ?? inline ?? paren;
+                return latex.includes('--') || latex.includes('->') ? whole : plainMath(latex);
+            })
+            .replace(/"[^"\n]*"/g, label => (LATEX_COMMAND.test(label) ? `"${plainMath(label.slice(1, -1))}"` : label));
+    }
+
     // Every ```mermaid block: { source, closed, start, end } with start/end as line numbers of its content. A block that is
     // not closed yet is what a streaming answer looks like halfway through a diagram.
     function extractMermaidBlocks(markdown) {
@@ -107,16 +154,17 @@
         }
 
         async function drawWithRepair(source) {
+            const plain = plainLabels(source);
             let firstError;
             try {
-                return { ok: true, source, svg: await draw(source) };
+                return { ok: true, source: plain, svg: await draw(plain) };
             } catch (error) {
                 firstError = error;
             }
             try {
-                const reply = await requestFix({ source, error: errorText(firstError) });
-                const fixed = normalise(reply?.success ? reply.source : '');
-                if (fixed && fixed !== source) {
+                const reply = await requestFix({ source: plain, error: errorText(firstError) });
+                const fixed = plainLabels(normalise(reply?.success ? reply.source : ''));
+                if (fixed && fixed !== plain) {
                     const svg = await draw(fixed);
                     const result = { ok: true, source: fixed, svg };
                     results.set(fixed, Promise.resolve(result)); // the answer is rendered again with this source
@@ -163,6 +211,7 @@
         BACKGROUND,
         MERMAID_CONFIG,
         MAX_FIX_CHARS,
+        plainLabels,
         extractMermaidBlocks,
         replaceDiagram,
         applyDiagramFixes,

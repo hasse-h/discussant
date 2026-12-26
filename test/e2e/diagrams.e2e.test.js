@@ -117,6 +117,21 @@ test('status: a spinner while thinking, short texts for skipped and failed turns
     await bar.getByText('No answer (timeout)', { exact: true }).waitFor();
 });
 
+test('LaTeX in labels (round 4) is drawn as plain text, without asking for a repair', async () => {
+    await showAssistant();
+    const source = String.raw`flowchart TD
+    prob["Estimate $p_i = P(\\text{Examined} \\mid \\text{rank } i)$"] --> weights["Weight $w_i = 1 / p_i$"]
+    weights --> loss["Loss $\\mathcal{L}_{\\text{IPS}} = \\frac{1}{N} \\sum \\frac{c_i \\cdot \\ell_i}{p_i}$"]`;
+    await send('new-response', answerWith(source));
+    const svg = page.locator('assistant-view .diagram-viewport svg');
+    await svg.waitFor();
+    const text = (await svg.textContent()).replace(/\s+/g, '');
+    assert.match(text, /Weightw_i=1\/p_i/);
+    assert.match(text, /Examinedgivenranki/);
+    assert.doesNotMatch(text, /[$\\]/);
+    assert.equal(await app.evaluate(() => globalThis.calls.repair.length), 0);
+});
+
 test('a streamed answer shows its headline at once and draws the diagram when its block is complete', async () => {
     await showAssistant();
     const full = answerWith(FLOW);
