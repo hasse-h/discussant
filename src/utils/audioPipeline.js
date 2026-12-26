@@ -82,7 +82,7 @@ class PcmRingBuffer {
  * getSession() -> session with sendRealtimeInput, or null.
  */
 class AudioSender {
-    constructor(getSession, { maxBytes = RECONNECT_BUFFER_BYTES, onSent, onError = () => {}, now = Date.now } = {}) {
+    constructor(getSession, { maxBytes = RECONNECT_BUFFER_BYTES, onSent, onError = () => {}, now = () => Date.now() } = {}) {
         this.getSession = getSession;
         this.pending = new PcmRingBuffer(maxBytes);
         this.sending = false;
@@ -90,26 +90,40 @@ class AudioSender {
         this.onError = onError; // called once per run of failed sends, not for every chunk
         this.failing = false;
         this.now = now;
-        this.sent = new PcmRingBuffer(maxBytes); // recently sent audio, for replay when the server never reacted to it
+        this.sent = new PcmRingBuffer(maxBytes); // recently sent audio, for replay when the server never transcribed it
+        this.streamMs = 0; // audio sent to the current session, the clock of the server's audioOffset
+        this.heardUntil = 0; // arrival time of the last chunk the server is known to have transcribed
         this.paused = false; // true while a reconnect is swapping sessions
     }
     push(pcm16k) {
+        pcm16k.at = this.now();
         this.pending.push(pcm16k);
         this._pump();
     }
     flush() {
         this.paused = false;
+        this.failing = false; // a new session that fails as well is a new failure
         this._pump();
     }
     clear() {
         this.pending.drain();
         this.sent.drain();
+        this.streamMs = 0;
+        this.heardUntil = 0;
         this.paused = false;
     }
-    // Queue audio sent at or after `since` (ms) again, ahead of what is already waiting. 0 or null replays nothing.
+    // The server transcribed everything up to offsetMs of this session's audio, or all of it so far without an offset.
+    markHeard(offsetMs) {
+        const { chunks } = this.sent;
+        const last = (Number.isFinite(offsetMs) && chunks.find(chunk => chunk.streamMs >= offsetMs)) || chunks.at(-1);
+        if (last) this.heardUntil = last.at;
+    }
+    // For the next session: queue sent audio that arrived at or after `since` (ms) again, ahead of what is already waiting.
+    // 0 or null replays nothing.
     requeueSince(since) {
         const sent = this.sent.drain();
-        const again = since ? sent.filter(chunk => chunk.sentAt >= since) : [];
+        const again = since ? sent.filter(chunk => chunk.at >= since) : [];
+        this.streamMs = 0;
         for (const chunk of [...again, ...this.pending.drain()]) this.pending.push(chunk);
     }
     async _pump() {
@@ -132,7 +146,8 @@ class AudioSender {
                     this.pending.chunks.shift();
                     this.pending.bytes -= chunk.length;
                 }
-                chunk.sentAt = this.now();
+                this.streamMs += (chunk.length / BYTES_PER_SECOND) * 1000;
+                chunk.streamMs = this.streamMs;
                 this.sent.push(chunk);
                 if (this.onSent) this.onSent(chunk);
             }

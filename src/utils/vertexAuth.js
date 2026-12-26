@@ -96,6 +96,7 @@ function resolveVertexConfig(config = {}) {
         cascadeModel: (config.vertexCascadeModel || config.cascadeModel || 'gemini-helium').trim(),
         thinkingLevel: config.vertexThinkingLevel || config.thinkingLevel || 'MINIMAL',
         hedgeMs: msOr(config.vertexHedgeMs, 2000), // no visible answer after this long: race a faster model
+        heavyHedgeMs: msOr(config.vertexHeavyHedgeMs, 1200), // the same for maths, multi-part and long questions
         speculateMs: msOr(config.vertexSpeculateMs, 400), // silence after a complete question before its answer is started
         authMode: config.vertexAuthMode || config.authMode || 'adc',
         serviceAccountPath: (config.vertexServiceAccountPath || config.serviceAccountPath || '').trim(),

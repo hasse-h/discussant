@@ -1,9 +1,17 @@
 require('./setup');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { raceModels, HEDGE_MS } = require('../src/utils/modelRace');
+const { raceModels, HEDGE_MS, HEAVY_HEDGE_MS } = require('../src/utils/modelRace');
 const { couldBeNoResponse } = require('../src/utils/silence');
-const { modelChain, hedgeModelFor, HEDGE_ORDER, createCascade } = require('../src/utils/vertexCascade');
+const {
+    modelChain,
+    hedgeModelFor,
+    isHeavyQuestion,
+    buildCascadeRequest,
+    HEDGE_ORDER,
+    FAST_HEDGES,
+    createCascade,
+} = require('../src/utils/vertexCascade');
 const { DiscussionMemory } = require('../src/utils/discussionMemory');
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -43,9 +51,9 @@ function race(plan, opts = {}) {
 
 test('the hedge starts after 2 s by default and is never the primary model', () => {
     assert.equal(HEDGE_MS, 2000);
-    assert.equal(hedgeModelFor('gemini-helium'), 'gemini-4-hydrogen');
-    assert.equal(hedgeModelFor('gemini-4-hydrogen'), 'gemini-helium');
-    assert.equal(hedgeModelFor('some-other-model'), 'gemini-4-hydrogen');
+    assert.equal(hedgeModelFor('gemini-helium'), 'gemini-3.5-flash-lite');
+    assert.equal(hedgeModelFor('some-other-model'), 'gemini-3.5-flash-lite');
+    assert.equal(hedgeModelFor('gemini-3.5-flash-lite'), 'gemini-3.8-flash');
 });
 
 test('a fast primary answers alone', async () => {
@@ -164,14 +172,136 @@ test('cascade: both racers get the same prompt; one card is shown; latency is lo
     assert.equal(requests.length, 2);
     assert.deepEqual(requests[0].contents, requests[1].contents);
     assert.equal(requests[0].config.systemInstruction, requests[1].config.systemInstruction);
-    assert.deepEqual(sent.filter(([ch]) => /response/.test(ch)), [['new-response', 'From gemini-4-hydrogen']]); // prettier-ignore
+    assert.deepEqual(sent.filter(([ch]) => /response/.test(ch)), [['new-response', 'From gemini-3.5-flash-lite']]); // prettier-ignore
     const { latency } = saved[0];
     assert.deepEqual(
-        [latency.model, latency.outcome, latency.raced, latency.speculative, latency.cached],
-        ['gemini-4-hydrogen', 'answered', true, false, false]
+        [latency.model, latency.outcome, latency.raced, latency.hedgeWon, latency.speculative, latency.cached],
+        ['gemini-3.5-flash-lite', 'answered', true, true, false, false]
     );
     assert.ok(latency.ttfwMs >= 115 && latency.totalMs >= latency.ttfwMs && latency.requestToFirstTokenMs < latency.ttfwMs, JSON.stringify(latency));
     const [type, data] = events.at(-1);
     assert.equal(type, 'answer.latency');
     for (const k of ['speechEndAt', 'requestSentAt', 'firstTokenAt', 'doneAt']) assert.ok(Number.isFinite(data[k]), k);
+});
+
+// ---- round 4: a backup that is really faster ----
+
+const FAST = Object.keys(FAST_HEDGES);
+
+test('heavy questions: maths, proofs, several parts and long ones; not everyday questions', () => {
+    for (const q of [
+        'How would you detect and correct for selection bias in logged ranking data?',
+        'Derive the update rule.',
+        'Can you prove that this converges?',
+        'Write down the objective you would optimise.',
+        'I have a two-part question for you.',
+        'What is a queue? And when would you use one?',
+        `Tell me ${'more '.repeat(30)}about it`,
+    ])
+        assert.ok(isHeavyQuestion(q), q);
+    for (const q of ['What is a transformer?', 'Great. Tell me about your current role.', 'Why did you leave?', ''])
+        assert.ok(!isHeavyQuestion(q), q);
+});
+
+test('the backup gets the least thinking it accepts, also for maths; the chosen model still thinks', () => {
+    const level = (model, hedge, thinkingLevel = 'MINIMAL') =>
+        buildCascadeRequest({ model, hedge, thinkingLevel, question: 'Derive the variance.', systemPrompt: '' }).config.thinkingConfig.thinkingLevel;
+    assert.equal(level('gemini-helium', false), 'MEDIUM');
+    assert.equal(level('gemini-3.5-flash-lite', true, 'HIGH'), 'MINIMAL');
+    assert.equal(level('gemini-3.8-flash', true), 'LOW', 'it does not accept MINIMAL');
+    assert.equal(level('gemini-4-hydrogen', true, 'HIGH'), 'LOW');
+});
+
+test('a backup that is done before the first token of the primary wins with its whole answer', async () => {
+    const f = race({ 'gemini-helium': [[80, 'LATE']], [FAST[0]]: [[1, 'All '], [1, 'done.']] }, { fastModels: FAST }); // prettier-ignore
+    const r = await f.result;
+    assert.deepEqual([r.text, r.model, r.raced, r.hedgeWon], ['All done.', FAST[0], true, true]);
+    assert.equal(f.signals['gemini-helium'].aborted, true);
+});
+
+test('backups that are not available (404, 403) give way to the next one; the primary keeps running', async t => {
+    t.mock.method(console, 'warn', () => {});
+    const gone = [];
+    const attempts = [];
+    const plan = {
+        'gemini-helium': [[80, 'Primary.']],
+        [FAST[0]]: [[1, new Error('got status: 404')]],
+        [FAST[1]]: [[1, new Error('got status: 403 PERMISSION_DENIED')]],
+        'gemini-4-hydrogen': [[5, 'Third.']],
+    };
+    const f = race(plan, { fastModels: FAST, attempts, onFastUnavailable: m => gone.push(m) });
+    const r = await f.result;
+    assert.deepEqual([r.text, r.hedgeWon, r.error], ['Third.', true, null]);
+    assert.deepEqual(gone, FAST);
+    assert.deepEqual(attempts.map(a => [a.model, a.hedge, Boolean(a.error)]), [
+        ['gemini-helium', false, false], [FAST[0], true, true], [FAST[1], true, true], ['gemini-4-hydrogen', true, false],
+    ]); // prettier-ignore
+
+    const all = { ...plan, 'gemini-4-hydrogen': [[1, new Error('got status: 404')]], 'gemini-4-neon': [[1, new Error('got status: 404')]] };
+    const alone = await race(all, { fastModels: FAST }).result;
+    assert.deepEqual([alone.text, alone.model, alone.hedgeWon], ['Primary.', 'gemini-helium', false]);
+});
+
+test('silence from the small backup does not silence the chosen model, but stands in when that fails', async t => {
+    t.mock.method(console, 'warn', () => {});
+    const quiet = { [FAST[0]]: [[1, '[NO_RESPONSE]']] };
+    const answered = await race({ ...quiet, 'gemini-helium': [[50, 'A real answer.']] }, { fastModels: FAST }).result;
+    assert.deepEqual([answered.text, answered.hedgeWon], ['A real answer.', false]);
+    const bad = [[30, new Error('got status: 404')]];
+    const failed = await race({ ...quiet, 'gemini-helium': bad, 'gemini-4-hydrogen': bad, 'gemini-4-neon': bad }, { fastModels: FAST }).result;
+    assert.deepEqual([failed.text, failed.error, failed.hedgeWon], ['[NO_RESPONSE]', null, true]);
+});
+
+function hedgedCascade(settings, respond) {
+    const f = { requests: [], events: [], at: Date.now() };
+    f.c = createCascade({
+        memory: new DiscussionMemory(),
+        send() {},
+        saveTurn() {},
+        logEvent: (type, data) => type === 'answer.latency' && f.events.push(data),
+        getSettings: () => ({ cascadeModel: 'gemini-helium', thinkingLevel: 'MINIMAL', ...settings }),
+        getSystemPrompt: () => 'SYS',
+        getClient: () => ({
+            models: {
+                generateContentStream: async req => {
+                    f.requests.push(req.model);
+                    return (async function* () {
+                        yield* respond(req.model);
+                    })();
+                },
+            },
+        }),
+    });
+    return f;
+}
+
+test('cascade: the backup starts earlier for a heavy question; 0 still turns it off', async () => {
+    assert.ok(HEAVY_HEDGE_MS === 1200 && HEAVY_HEDGE_MS < HEDGE_MS);
+    async function* respond(model) {
+        await sleep(model === 'gemini-helium' ? 60 : 1);
+        yield part(`From ${model}`);
+    }
+    const f = hedgedCascade({ hedgeMs: 500, heavyHedgeMs: 10 }, respond);
+    await f.c.answer('Derive the variance of the IPS estimator.');
+    await f.c.answer('What is a transformer?');
+    assert.deepEqual(f.requests, ['gemini-helium', FAST[0], 'gemini-helium']);
+    assert.deepEqual(f.events.map(e => [e.model, e.hedgeWon]), [[FAST[0], true], ['gemini-helium', false]]); // prettier-ignore
+    assert.deepEqual(f.events[0].attempts.map(a => [a.model, a.hedge]), [['gemini-helium', false], [FAST[0], true]]); // prettier-ignore
+
+    const off = hedgedCascade({ hedgeMs: 0, heavyHedgeMs: 10 }, respond);
+    await off.c.answer('Derive the variance of the IPS estimator.');
+    assert.deepEqual(off.requests, ['gemini-helium']);
+});
+
+test('cascade: a backup that is not available is asked once per session, and the log says why', async t => {
+    t.mock.method(console, 'warn', () => {});
+    const f = hedgedCascade({ hedgeMs: 5 }, async function* (model) {
+        if (model === FAST[0]) throw new Error('got status: 404 NOT_FOUND');
+        await sleep(model === 'gemini-helium' ? 60 : 1);
+        yield part(`From ${model}`);
+    });
+    await f.c.answer('What is a transformer?');
+    await f.c.answer('What is attention?');
+    assert.deepEqual(f.requests, ['gemini-helium', FAST[0], FAST[1], 'gemini-helium', FAST[1]]);
+    assert.match(f.events[0].attempts[1].error, /404/);
 });

@@ -478,6 +478,145 @@ test('F7: in Live mode the new session is told what was already said of a half-h
     assert.deepEqual(savedTurns().map(t => t.transcription), ['How would you handle late events?']);
 });
 
+// ---- reconnects must not clip a question ----
+
+const interim = text => ({ serverContent: { interimInputTranscription: { text } } });
+const final = text => ({ serverContent: { inputTranscription: { text }, generationComplete: true } });
+const heardTurns = () => discussionMemory.getSnapshot().transcript.filter(e => e.speaker === 'other_party').map(e => e.text);
+
+// Runs the session's own watchdog and pause timers on a mocked clock; real timers keep the fake sockets going.
+// The session is closed on the clock it was started on: a mocked clock cannot clear another clock's timers.
+async function onMockedClock(t, run) {
+    gemini.closeVertexSessions();
+    t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_800_000_000_000 });
+    const first = await startCascade();
+    const play = async (ms, chunk) => {
+        for (let i = 0; i < ms; i += 100) {
+            t.mock.timers.tick(100);
+            if (chunk) gemini.routeAudio('system', chunk);
+            await new Promise(r => setImmediate(r)); // let the sender finish
+        }
+    };
+    try {
+        await run({ first, play });
+    } finally {
+        gemini.closeVertexSessions();
+    }
+}
+const QUIET = Buffer.alloc(3200);
+
+test('round 4: steady background sound never makes the watchdog replace a healthy session', t =>
+    onMockedClock(t, async ({ first, play }) => {
+        const before = live.connects;
+        await play(120000, loud(0x04)); // RMS 0.03: audible, but nobody speaks
+        await sleep(30);
+        assert.equal(live.connects, before);
+        assert.equal(global.geminiSessionRef.current, first);
+        assert.equal(first.audio.length, 1200, 'everything was still sent');
+    }));
+
+test('round 4: speech the server ignores is a stall; the reconnect waits for a pause of 800 ms and replays the speech', t =>
+    onMockedClock(t, async ({ first, play }) => {
+        const before = live.connects;
+        await play(3000, QUIET);
+        for (let i = 0; i < 9; i++) {
+            await play(1300, loud());
+            await play(300, QUIET); // between words
+        }
+        await play(1000, loud()); // the stall is due by now
+        await sleep(30);
+        assert.equal(live.connects, before, 'somebody is still speaking');
+        await play(700, QUIET);
+        assert.equal(live.connects, before, 'not a pause yet');
+        await play(200, QUIET);
+        await waitFor(() => global.geminiSessionRef.current !== first);
+        await sleep(10);
+        const replayed = global.geminiSessionRef.current.audio;
+        assert.ok(replayed.filter(b => b[0] === 0x20).length === 9 * 13 + 10, 'all of the speech, from its first word');
+        assert.equal(replayed[0][0], 0, 'with a little lead-in');
+    }));
+
+test('round 4: a server reaction while the reconnect waits calls it off', t =>
+    onMockedClock(t, async ({ first, play }) => {
+        const before = live.connects;
+        await play(3000, QUIET);
+        for (let i = 0; i < 9; i++) {
+            await play(1300, loud());
+            await play(300, QUIET);
+        }
+        first.callbacks.onmessage(interim('How would'));
+        await play(3000, QUIET);
+        await sleep(30);
+        assert.equal(live.connects, before);
+    }));
+
+test('round 4: a dead socket is replaced at once, even in the middle of a sentence', async () => {
+    for (const die of [
+        s => s.serverClose(),
+        s => s.callbacks.onerror({ message: 'ECONNRESET' }),
+        s => {
+            s.sendRealtimeInput = () => {
+                throw new Error('socket is not open');
+            };
+            gemini.routeAudio('system', loud());
+        },
+    ]) {
+        const first = await startCascade();
+        const before = live.connects;
+        gemini.routeAudio('system', loud());
+        first.callbacks.onmessage(interim('How would'));
+        await sleep(2);
+        die(first);
+        await sleep(2);
+        assert.equal(live.connects, before + 1);
+        await waitFor(() => global.geminiSessionRef.current !== first);
+    }
+});
+
+test('round 4: words heard only in part are transcribed again from their start, and come once', async () => {
+    const first = await startCascade();
+    gemini.routeAudio('system', loud(0x20));
+    await sleep(5);
+    first.callbacks.onmessage(final('Good evening.'));
+    await sleep(5);
+    for (const v of [0x21, 0x22]) gemini.routeAudio('system', loud(v));
+    await sleep(5);
+    first.callbacks.onmessage(interim('Talk me grew'));
+    first.serverClose();
+    gemini.routeAudio('system', loud(0x23));
+    await waitFor(() => global.geminiSessionRef.current !== first);
+    await sleep(10);
+    const second = global.geminiSessionRef.current;
+    assert.deepEqual(second.audio.map(b => b[0]), [0x21, 0x22, 0x23], 'not the finished sentence'); // prettier-ignore
+    second.callbacks.onmessage(final("Talk me through a ranking project you've led?"));
+    assert.equal(heardTurns().join(' '), "Good evening. Talk me through a ranking project you've led?");
+});
+
+test('round 4: interim words are kept when the new session hears nothing more', async () => {
+    const first = await startCascade();
+    gemini.routeAudio('system', loud());
+    await sleep(5);
+    first.callbacks.onmessage(interim('Tell me about your current role'));
+    first.serverClose();
+    await waitFor(() => global.geminiSessionRef.current !== first);
+    await waitFor(() => heardTurns().length === 1, 4000);
+    assert.deepEqual(heardTurns(), ['Tell me about your current role']);
+});
+
+test('round 4: the audio offset of a finished sentence decides what is still unheard', async () => {
+    const first = await startCascade();
+    for (const v of [0x20, 0x21, 0x22]) {
+        gemini.routeAudio('system', loud(v));
+        await sleep(3);
+    }
+    first.callbacks.onmessage(final('Hello there.')); // arrives when the next sentence has already begun
+    first.callbacks.onmessage({ voiceActivity: { voiceActivityType: 'ACTIVITY_END', audioOffset: '0.200s' } });
+    first.serverClose();
+    await waitFor(() => global.geminiSessionRef.current !== first);
+    await sleep(10);
+    assert.deepEqual(global.geminiSessionRef.current.audio.map(b => b[0]), [0x22]); // prettier-ignore
+});
+
 test.after(() => {
     global.geminiSessionRef.current?.close();
     fs.rmSync(process.env.DISCUSSANT_CONFIG_DIR, { recursive: true, force: true });

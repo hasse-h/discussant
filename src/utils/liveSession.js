@@ -77,14 +77,16 @@ function reconnectDelay(attempt, { baseMs = 1000, maxMs = 8000 } = {}) {
 }
 
 // Fires onStall when the server has not reacted to audible audio. It does not matter whether anyone is still speaking:
-// a question followed by silence is exactly when a dead session hurts. Mutual silence is never a stall.
+// a question followed by silence is exactly when a dead session hurts. Mutual silence is never a stall, and neither is
+// background sound: isSpeech(since) looks back at the unheard audio before a stall is reported.
 // Sound the server has nothing to say about (hold music) would stall forever, so each stall without a real
 // server message in between doubles the limit, up to MAX_STALL_BACKOFF times.
 const MAX_STALL_BACKOFF = 8;
 
 class LiveWatchdog {
-    constructor({ onStall, stallMs = 12000, graceMs = 6000, now = Date.now } = {}) {
+    constructor({ onStall, isSpeech = () => true, stallMs = 12000, graceMs = 6000, now = () => Date.now() } = {}) {
         this.onStall = onStall;
+        this.isSpeech = isSpeech;
         this.stallMs = stallMs;
         this.graceMs = graceMs; // time the server gets to react to the first sound after a long silence
         this.now = now;
@@ -108,6 +110,10 @@ class LiveWatchdog {
         if (!this.unheardSince || t - this.unheardSince < this.graceMs) return false;
         const silentMs = t - this.lastServerAt;
         if (silentMs < this.stallMs * this.backoff) return false;
+        if (!this.isSpeech(this.unheardSince)) {
+            this.unheardSince = 0; // the server had nothing to react to
+            return false;
+        }
         this.backoff = Math.min(this.backoff * 2, MAX_STALL_BACKOFF);
         this.lastServerAt = t; // one stall report per window
         this.onStall(silentMs);
@@ -132,9 +138,9 @@ function parseTimeLeftMs(timeLeft, fallbackMs = 5000) {
     return m ? Number(m[1]) * 1000 : fallbackMs;
 }
 
-// Runs a scheduled reconnect in the next speech pause, or shortly before the server's deadline if nobody pauses.
+// Runs a reconnect in the next speech pause, or marginMs before the deadline if nobody pauses.
 class PauseReconnect {
-    constructor({ isPaused, reconnect, marginMs = 3000, pollMs = 100, now = Date.now }) {
+    constructor({ isPaused, reconnect, marginMs = 3000, pollMs = 100, now = () => Date.now() }) {
         Object.assign(this, { isPaused, reconnect, marginMs, pollMs, now });
         this.timer = null;
     }

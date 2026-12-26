@@ -25,7 +25,7 @@ const { extractSttGlossary, createNameCorrector } = require('./sttGlossary');
 const { MAX_FIX_CHARS, applyDiagramFixes } = require('./diagrams');
 const { repairDiagram } = require('./diagramRepair');
 const { createChatWatcher } = require('./chatWatcher');
-const { TARGET_RATE, convertStereoToMono, resamplePcm16, parsePcmRate, rmsLevel, AudioSender } = require('./audioPipeline');
+const { TARGET_RATE, convertStereoToMono, resamplePcm16, parsePcmRate, rmsLevel, BYTES_PER_SECOND, AudioSender } = require('./audioPipeline');
 const {
     buildSttConfig,
     connectWithVocabulary,
@@ -36,6 +36,7 @@ const {
     PauseReconnect,
     parseTimeLeftMs,
 } = require('./liveSession');
+const { SpeechGate } = require('./speechGate');
 const { HelperSupervisor, AudioMonitor } = require('./audioHealth');
 const { PowerState } = require('./powerState');
 const { discussionMemory, SUGGESTED_LABEL } = require('./discussionMemory');
@@ -710,7 +711,8 @@ let vertexResumeHandle = null;
 let vertexReconnecting = false;
 const newVertexTurn = () => ({ heard: '', answer: '', typed: '', interrupted: false });
 let vertexTurn = newVertexTurn();
-let lastVoicedAt = 0; // last audible audio from the other party
+let lastVoicedAt = 0; // last speech (not background sound) from the other party
+const speechGate = new SpeechGate();
 let micChannel = null; // audioMode 'both': separate STT session for the user's own voice
 
 // A Live session is usable only while it is current and its socket has not closed.
@@ -718,27 +720,36 @@ const usable = ref => (ref?.current && !ref.current.__closed ? ref.current : nul
 
 const watchdog = new LiveWatchdog({
     onStall: silentMs => {
-        console.warn('Vertex Live: the server has not reacted to audible audio; reconnecting');
+        console.warn('Vertex Live: the server has not reacted to speech; reconnecting in the next pause');
         logTransportEvent('vertex.live.watchdog', { silentMs });
-        reconnectVertex('watchdog');
+        stallReconnect.schedule(STALL_MAX_WAIT_MS);
     },
+    isSpeech: since => speechGate.speechSince(since - 1) > 0,
 });
 // Primary channel: other party's audio (system audio, or the mic in mic_only mode).
 const logSendError = label => error => {
     console.error(`Sending ${label} audio failed; it is kept and sent again:`, error.message);
     logTransportEvent('audio.send_error', { label, error: error.message });
 };
-const primarySender = new AudioSender(() => usable(global.geminiSessionRef), { onError: logSendError('primary') });
+const primarySender = new AudioSender(() => usable(global.geminiSessionRef), {
+    onError: error => {
+        logSendError('primary')(error);
+        reconnectVertex('send-error'); // a socket that takes no audio is dead: nothing to wait for
+    },
+});
 
-const VOICED_RMS = 0.01;
+const REPLAY_MS = 3000; // a new session hears the last audio again, as far as the old one did not transcribe it
+const REPLAY_LEAD_MS = 500; // and a little before the first sound, so that the first word is whole
+const STALL_MAX_WAIT_MS = 10000; // with the stall itself still well inside the 30 s of audio that can be replayed
 const SPEECH_PAUSE_MS = 800;
 const SPEAKING_MS = 300; // audible within this time: the other party is still talking
 const OLD_SESSION_SETTLE_MS = 1000; // time the old session gets to transcribe the last words when speech is cut
+const voicePaused = () => Date.now() - lastVoicedAt >= SPEECH_PAUSE_MS;
+// A stalled server says nothing more about an utterance it left open, so only the voice counts here.
+const stallReconnect = new PauseReconnect({ isPaused: voicePaused, reconnect: () => reconnectVertex('watchdog'), marginMs: 0 });
 // The server announces the end of a session (GoAway) well ahead: switch sessions between sentences, not inside one.
 const scheduledReconnect = new PauseReconnect({
-    isPaused: () =>
-        Date.now() - lastVoicedAt >= SPEECH_PAUSE_MS &&
-        (cascade ? !sttPartial.trim() && !cascade.batcher.interim : !vertexTurn.heard.trim() && !vertexTurn.answer),
+    isPaused: () => voicePaused() && (cascade ? !sttPartial.trim() && !cascade.batcher.interim : !vertexTurn.heard.trim() && !vertexTurn.answer),
     reconnect: () => reconnectVertex('goAway'),
 });
 
@@ -859,16 +870,33 @@ function commitVertexTurn({ interrupted = vertexTurn.interrupted } = {}) {
     if (heard || raw) emitMemoryUpdate();
 }
 
-// Give the new session the rest of a half-heard question; the fragments are joined into one turn.
-function carryHalfHeardTurn() {
-    if (!cascade) return; // native Live keeps it in vertexTurn.heard
-    cascade.batcher.push(takeHeard());
+// Called when the new session is in place: queue the audio nobody transcribed yet, and join a half-heard question with
+// what the new session hears. Audio that was transcribed is never sent again, so no words come twice.
+function handOverSpeech({ pausedAt, healthy }) {
+    const { heardUntil } = primarySender;
+    const interimOnly = Boolean(cascade?.batcher.interim) && !sttPartial.trim();
+    const recent = speechGate.audibleSince(Math.max(heardUntil, pausedAt - REPLAY_MS));
+    // A healthy session had its chance to react to older sound; what it left open, and what a dead one missed, goes again.
+    const spoken = healthy && !interimOnly ? 0 : speechGate.speechSince(heardUntil);
+    const start = Math.min(recent || Infinity, spoken || Infinity);
+    const replaying = start <= (primarySender.sent.chunks.at(-1)?.at ?? 0); // later sound is still waiting to be sent anyway
+    primarySender.requeueSince(replaying ? Math.max(heardUntil + 1, start - REPLAY_LEAD_MS) : 0);
+    if (!cascade) return; // native Live keeps the words in vertexTurn.heard
+    const heard = takeHeard();
+    // Interim words come from audio that is replayed from its start: the new transcript replaces them.
+    if (interimOnly && replaying) cascade.batcher.carry(heard);
+    else cascade.batcher.push(heard);
 }
 
 function handleVertexMessage(message) {
     logTransportEvent('vertex.live.message', message);
-    watchdog.serverMessage(Boolean(message.serverContent || message.voiceActivity));
+    const reacted = Boolean(message.serverContent || message.voiceActivity);
+    watchdog.serverMessage(reacted);
+    if (reacted) stallReconnect.cancel(); // it is alive after all
     const sc = message.serverContent;
+    if (cascade ? sc?.inputTranscription?.text : sc) primarySender.markHeard();
+    const { voiceActivityType, audioOffset } = message.voiceActivity || {};
+    if (voiceActivityType === 'ACTIVITY_END') primarySender.markHeard(parseTimeLeftMs(audioOffset, NaN)); // to the exact chunk
 
     if (message.sessionResumptionUpdate) {
         const u = message.sessionResumptionUpdate;
@@ -932,6 +960,9 @@ function openLive(client, { model, config, label, ref, onmessage, onUnexpectedCl
                 onerror: e => {
                     console.error(`${label} error:`, e?.message);
                     logTransportEvent(`${label}.error`, { error: e?.message });
+                    if (!self) return; // setup failure: connect() rejects instead
+                    self.__closed = true;
+                    if (ref.current === self) onUnexpectedClose({ reason: e?.message });
                 },
                 onclose: e => {
                     closed = true;
@@ -1137,7 +1168,7 @@ function routeAudio(source, pcm16k) {
     if (toPrimary) {
         const level = rmsLevel(pcm16k);
         audioMonitor.chunk(level);
-        if (level > VOICED_RMS) {
+        if (speechGate.push(level, (pcm16k.length / BYTES_PER_SECOND) * 1000)) {
             lastVoicedAt = Date.now();
             watchdog.voicedAudio();
         }
@@ -1156,6 +1187,7 @@ function closeVertexSessions() {
     watchdog.stop();
     audioMonitor.stop();
     scheduledReconnect.cancel();
+    stallReconnect.cancel();
     if (cascade) cascade.stop();
     cascade = null;
     connectionWarmer?.stop();
@@ -1197,6 +1229,7 @@ async function initializeVertexSessionImpl({ profile = 'discussant', customPromp
         vertexTurn = newVertexTurn();
         sttPartial = '';
         lastVoicedAt = 0;
+        speechGate.reset();
         loadGlossary();
         discussionMemory.reset();
         initializeNewSession(profile, customPrompt);
@@ -1267,8 +1300,8 @@ async function initializeVertexSessionImpl({ profile = 'discussant', customPromp
 // Single-flight: Cmd+Enter plus a button click share one start instead of leaking a second Live socket.
 const initializeVertexSession = singleFlight(initializeVertexSessionImpl);
 
-// Reconnect after GoAway / unexpected close / watchdog stall. Prefers server-side resumption, falls back to a
-// fresh session seeded with DiscussionMemory so the meeting context is never silently lost. Audio captured
+// Reconnect after GoAway / watchdog stall (both wait for a speech pause first) or a dead socket (at once).
+// Prefers server-side resumption, falls back to a fresh session seeded with DiscussionMemory so the meeting context is never silently lost. Audio captured
 // during the gap waits in primarySender's ring and is replayed once the new session is in place. A half-heard
 // question is held and joined with what the new session hears.
 async function reconnectVertex(reason) {
@@ -1276,15 +1309,14 @@ async function reconnectVertex(reason) {
     vertexReconnecting = true;
     const params = vertexParams;
     scheduledReconnect.cancel();
-    // On GoAway the old session still transcribes what it already got; otherwise nobody heard the audio since its last message.
+    stallReconnect.cancel();
+    // On GoAway the old session still transcribes what it already got.
     const oldStillWorks = reason === 'goAway' && Boolean(usable(global.geminiSessionRef));
     const midSpeech = oldStillWorks && !scheduledReconnect.isPaused();
     const pausedAt = Date.now();
     primarySender.paused = true;
-    if (!oldStillWorks) primarySender.requeueSince(watchdog.unheardSince);
     if (cascade) cascade.batcher.hold();
     else if (vertexTurn.answer) commitVertexTurn({ interrupted: true });
-    if (!oldStillWorks) carryHalfHeardTurn();
     let lastError = null;
     try {
         for (let attempt = 1; attempt <= VERTEX_MAX_RECONNECT_ATTEMPTS && vertexParams === params; attempt++) {
@@ -1328,7 +1360,7 @@ async function reconnectVertex(reason) {
                 lastError = new Error('Vertex AI Live session closed right after reconnecting');
                 continue; // never report "Reconnected!" on a dead socket
             }
-            carryHalfHeardTurn(); // whatever the old session still delivered while the new one connected
+            handOverSpeech({ pausedAt, healthy: oldStillWorks }); // includes what the old session still delivered meanwhile
             if (cascade) cascade.batcher.release();
             watchdog.reset();
             primarySender.flush(); // replay audio buffered during the gap

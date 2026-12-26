@@ -51,6 +51,17 @@ function isQuestion(text) {
     return t.split(/(?<=[,;.!?])\s+/).some(isQuestionClause);
 }
 
+// Speech recognition starts every sentence with a capital, so a lowercase start means the beginning was not heard
+// ("through a ranking project you've led."). Short reactions are left out, whatever their case.
+const REACTION =
+    /^(yes|yeah|yep|yup|no|nope|ok|okay|sure|right|great|good|nice|cool|perfect|fine|thanks|thank|sorry|um+|uh+|hmm+|mm+|hi|hello|hey|bye)\b/i;
+const MIN_FRAGMENT_WORDS = 3;
+
+function isMidSentence(text) {
+    const t = (text || '').trim();
+    return /^\p{Ll}/u.test(t) && !REACTION.test(t) && !isSmallTalk(t) && t.split(/\s+/).length >= MIN_FRAGMENT_WORDS;
+}
+
 function clip(text, max) {
     const t = text.replace(/\s+/g, ' ').trim();
     return t.length <= max ? t : t.slice(0, max - 1).trimEnd() + '…';
@@ -214,4 +225,4 @@ class DiscussionMemory {
 
 const discussionMemory = new DiscussionMemory();
 
-module.exports = { DiscussionMemory, discussionMemory, isQuestion, SUGGESTED_LABEL };
+module.exports = { DiscussionMemory, discussionMemory, isQuestion, isMidSentence, SUGGESTED_LABEL };

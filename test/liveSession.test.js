@@ -151,3 +151,44 @@ test('F7: a scheduled reconnect waits for a speech pause, or for the deadline wh
     advance(20000);
     assert.equal(reconnects, 2);
 });
+
+const { SpeechGate } = require('../src/utils/speechGate');
+
+// level(t) -> RMS of the 100 ms chunk at t
+function listen(ms, level, { onStall = () => {}, reacts = () => false } = {}) {
+    let t = 1000;
+    const gate = new SpeechGate({ now: () => t });
+    const w = new LiveWatchdog({ onStall: s => (onStall(t, s), w.reset()), isSpeech: since => gate.speechSince(since - 1) > 0, now: () => t });
+    let voiced = 0;
+    for (; t < ms; t += 100) {
+        if (gate.push(level(t), 100)) {
+            voiced++;
+            w.voicedAudio();
+        }
+        if (reacts(t)) w.serverMessage();
+        if (t % 2000 === 0) w.check();
+    }
+    return { gate, voiced };
+}
+
+test('round 4: hum, noise, beeps and silence are not a stall, however long they last', () => {
+    const jitter = t => 0.8 + 0.4 * Math.abs(Math.sin(t));
+    for (const [name, level] of [
+        ['silence', () => 0],
+        ['hum', () => 0.03],
+        ['room noise', t => 0.05 * jitter(t)],
+        ['a beep every second', t => (t % 1000 < 200 ? 0.2 : 0)],
+    ]) {
+        const stalls = [];
+        listen(400000, level, { onStall: t => stalls.push(t), reacts: t => t % 60000 === 0 });
+        assert.deepEqual(stalls, [], name);
+    }
+});
+
+test('round 4: speech over hum that the server ignores is still a stall, and its start is known', () => {
+    const stalls = [];
+    const { gate } = listen(60000, t => (t >= 40000 && t < 44000 && t % 500 < 400 ? 0.15 : 0.03), { onStall: t => stalls.push(t) });
+    assert.equal(stalls.length, 1);
+    assert.ok(stalls[0] > 44000 && stalls[0] <= 54000, String(stalls));
+    assert.equal(gate.speechSince(0), 40000);
+});

@@ -2,6 +2,7 @@
 // beside a slow one (a hedge). Pure logic with injected I/O.
 
 const HEDGE_MS = 2000; // no visible token after this long: start a second model beside the first
+const HEAVY_HEDGE_MS = 1200; // the same for a question the first model will think about for long
 const STALL_MS = 30000; // a stream that sends nothing for this long is dead; without a limit it would block the queue for good
 const ANSWER_TIMEOUT_MS = 45000; // nothing to show after this long, over all models: the moment to answer has passed
 
@@ -32,6 +33,9 @@ function isAuthError(e) {
     const s = errorStatus(e);
     return s === 401 || s === 403 || /invalid_grant|UNAUTHENTICATED|PERMISSION_DENIED|default credentials/i.test(e?.message || '');
 }
+
+// This model cannot be used here at all: unknown, not offered in this location, or not enabled for this project.
+const isModelUnavailable = e => [400, 403, 404].includes(errorStatus(e));
 
 // A request that named a context cache was refused because of the cache (expired, deleted, not usable with this model).
 // Vertex reports a missing cache as 403 as well, so this is checked before isAuthError.
@@ -93,17 +97,22 @@ async function* streamWithDeadline(open, ms, signal) {
 
 /**
  * A lane is one model attempt at a time. The first lane walks down `models`; after hedgeMs without a winner a second lane
- * starts with the fastest model not tried yet. Both take their next model from the same pool, so no model is asked twice.
+ * starts with the fastest model not tried yet: `fastModels` first, which only ever stand in for a slow model, then the
+ * rest of the pool in hedgeOrder. Both lanes share the pool, so no model is asked twice.
  * A lane wins with its first text that cannot be a silence signal, or by ending cleanly; every other lane is aborted then.
+ * Silence from a fast model does not win: whether to answer is up to the chosen model, unless that one fails.
  *
- * opts: { models, hedgeOrder?, buildRequest(model, signal, { useCache }) -> { request, cached }, open(request) -> stream,
- *         signal, isHeld(text), acceptEmpty?, onText(text), onCacheRejected?(model, error),
- *         hedgeMs?, stallMs?, answerTimeoutMs?, retryDelayMs? }
- * Resolves to { text, model, error, raced, cached, firstTokenAt }; `error` is null for a complete answer.
+ * opts: { models, hedgeOrder?, fastModels?, attempts?, buildRequest(model, signal, { useCache, hedge }) -> { request, cached },
+ *         open(request) -> stream, signal, isHeld(text), acceptEmpty?, onText(text), onCacheRejected?(model, error),
+ *         onFastUnavailable?(model), hedgeMs?, stallMs?, answerTimeoutMs?, retryDelayMs? }
+ * Resolves to { text, model, error, raced, hedgeWon, cached, firstTokenAt }; `error` is null for a complete answer.
+ * `attempts` is filled as models are asked: { model, hedge, startedMs, error? }.
  */
 async function raceModels({
     models,
     hedgeOrder = models,
+    fastModels = [],
+    attempts = [],
     buildRequest,
     open,
     signal,
@@ -111,12 +120,15 @@ async function raceModels({
     acceptEmpty = false,
     onText,
     onCacheRejected = () => {},
+    onFastUnavailable = () => {},
     hedgeMs = HEDGE_MS,
     stallMs = STALL_MS,
     answerTimeoutMs = ANSWER_TIMEOUT_MS,
     retryDelayMs = 400,
 }) {
     const pool = [...models];
+    const fast = fastModels.filter(m => m !== models[0]);
+    const startedAt = Date.now();
     const lanes = [];
     const running = [];
     let winner = null;
@@ -145,7 +157,7 @@ async function raceModels({
         const requestSignal = AbortSignal.any([laneSignal, controller.signal]);
         lane.text = '';
         lane.firstTokenAt = null;
-        const { request, cached } = buildRequest(lane.model, requestSignal, { useCache });
+        const { request, cached } = buildRequest(lane.model, requestSignal, { useCache, hedge: lane.hedge });
         lane.cached = Boolean(cached);
         lane.usedCache = lane.cached;
         try {
@@ -167,6 +179,7 @@ async function raceModels({
                 throw Object.assign(new Error('No answer produced'), { empty: true });
             }
             lane.error = null;
+            if (winner !== lane && fastModels.includes(lane.model) && isHeld(lane.text)) return true;
             claim(lane);
             return true;
         } finally {
@@ -176,7 +189,10 @@ async function raceModels({
 
     async function runLane(lane) {
         const laneSignal = AbortSignal.any([signal, lane.controller.signal]);
-        for (; lane.model; lane.model = pool.shift()) {
+        for (; lane.model; lane.model = nextModel(lane)) {
+            const isFast = fastModels.includes(lane.model);
+            const attempted = { model: lane.model, hedge: lane.hedge, startedMs: Date.now() - startedAt };
+            attempts.push(attempted);
             let useCache = true;
             for (let tries = 1; tries <= 2;) {
                 try {
@@ -185,11 +201,17 @@ async function raceModels({
                 } catch (e) {
                     if (laneSignal.aborted) return;
                     lane.error = e;
+                    attempted.error = String(e?.message || e).slice(0, 200);
                     if (lane.text) return; // text already received: keep it, do not restart the answer
                     if (useCache && lane.usedCache && isCacheError(e)) {
                         onCacheRejected(lane.model, e);
                         useCache = false;
                         continue; // the same request without the cache does not count as a retry
+                    }
+                    if (isFast) {
+                        // Its failure says nothing about the first model, which keeps running; the next one is quicker than a retry.
+                        if (isModelUnavailable(e)) onFastUnavailable(lane.model);
+                        break;
                     }
                     if (isAuthError(e)) return end(e);
                     if (e.stalled || e.empty || !isRetryable(e) || tries === 2) break; // next model
@@ -198,28 +220,34 @@ async function raceModels({
                     if (laneSignal.aborted) return;
                 }
             }
-            if (pool.length) console.warn(`Cascade model ${lane.model} failed, trying next:`, lane.error?.message);
+            if (pool.length || (lane.hedge && fast.length)) console.warn(`Cascade model ${lane.model} failed, trying next:`, lane.error?.message);
         }
     }
 
-    const startLane = model => {
-        const lane = { model, text: '', error: null, cached: false, usedCache: false, firstTokenAt: null, controller: new AbortController() };
+    const startLane = (model, hedge) => {
+        const lane = { model, hedge, text: '', error: null, cached: false, usedCache: false, firstTokenAt: null, controller: new AbortController() };
         lanes.push(lane);
         running.push(runLane(lane));
     };
 
+    function nextModel(lane) {
+        if (!lane.hedge) return pool.shift();
+        if (fast.length) return fast.shift();
+        const quickest = hedgeOrder.find(m => pool.includes(m)) ?? pool[0];
+        if (quickest) pool.splice(pool.indexOf(quickest), 1);
+        return quickest;
+    }
+
     const hedge = () => {
         if (winner || fatal || signal.aborted) return;
-        const fastest = hedgeOrder.find(m => pool.includes(m)) ?? pool[0];
-        if (fastest) pool.splice(pool.indexOf(fastest), 1);
-        startLane(fastest ?? lanes[0].model ?? models[0]); // the same model again only when there is no other
+        startLane(nextModel({ hedge: true }) ?? lanes[0].model ?? models[0], true); // the same model again only when there is no other
     };
     const hedgeTimer = hedgeMs > 0 && Number.isFinite(hedgeMs) ? setTimeout(hedge, hedgeMs) : null;
     const answerTimer = setTimeout(() => end(timeoutError()), answerTimeoutMs);
     hedgeTimer?.unref?.();
     answerTimer.unref?.();
     try {
-        startLane(pool.shift());
+        startLane(pool.shift(), false);
         for (let i = 0; i < running.length; i++) await running[i]; // a hedge may be added while waiting
     } finally {
         clearTimeout(hedgeTimer);
@@ -227,15 +255,29 @@ async function raceModels({
         stopLanes();
     }
 
+    // Nobody had an answer, but a fast model finished: its verdict (silence) stands in for the models that failed.
+    if (!winner && !fatal && !signal.aborted) winner = lanes.find(l => !l.error && fastModels.includes(l.model)) ?? null;
     const lane = winner ?? lanes[0];
     return {
         text: winner ? winner.text : '',
         model: winner ? winner.model : null,
         error: winner ? winner.error : (fatal ?? lanes.map(l => l.error).find(Boolean) ?? new Error('aborted')),
         raced: lanes.length > 1,
+        hedgeWon: Boolean(winner?.hedge),
         cached: Boolean(winner?.cached),
         firstTokenAt: lane.firstTokenAt,
     };
 }
 
-module.exports = { HEDGE_MS, STALL_MS, ANSWER_TIMEOUT_MS, chunkText, errorStatus, isRetryable, isAuthError, isCacheError, raceModels };
+module.exports = {
+    HEDGE_MS,
+    HEAVY_HEDGE_MS,
+    STALL_MS,
+    ANSWER_TIMEOUT_MS,
+    chunkText,
+    errorStatus,
+    isRetryable,
+    isAuthError,
+    isCacheError,
+    raceModels,
+};

@@ -3,7 +3,7 @@
 
 const between = (from, to) => (Number.isFinite(from) && Number.isFinite(to) ? Math.max(0, to - from) : null);
 
-function answerLatency(timing, { outcome, model = null, raced = false, speculative = false, cached = false }) {
+function answerLatency(timing, { outcome, model = null, raced = false, hedgeWon = false, speculative = false, cached = false }) {
     const { receivedAt, speechEndAt, requestSentAt, firstTokenAt, firstVisibleAt, doneAt } = timing;
     const askedAt = speechEndAt ?? receivedAt;
     return {
@@ -13,6 +13,7 @@ function answerLatency(timing, { outcome, model = null, raced = false, speculati
         model,
         outcome, // 'answered' | 'skipped' | 'timeout' | 'error'
         raced,
+        hedgeWon, // the answer came from the faster model that was started beside the first one
         speculative,
         cached,
     };
