@@ -91,6 +91,13 @@ export class AssistantView extends LitElement {
             text-overflow: ellipsis;
         }
 
+        .connection {
+            border: 1px solid var(--warning, #d4a017);
+            border-radius: 999px;
+            padding: 1px 8px;
+            color: var(--warning, #d4a017);
+        }
+
         .spacer {
             flex: 1;
         }
@@ -122,6 +129,41 @@ export class AssistantView extends LitElement {
             -webkit-box-orient: vertical;
             -webkit-line-clamp: 2;
             overflow: hidden;
+        }
+
+        /* ── Newest line heard, while it has no answer of its own ── */
+
+        .heard {
+            display: flex;
+            align-items: center;
+            gap: var(--space-sm);
+            padding: var(--space-xs) var(--space-md);
+            border-top: 1px solid var(--border);
+            background: var(--bg-surface);
+            font-size: var(--font-size-sm);
+            color: var(--text-muted);
+        }
+
+        .heard .question-label {
+            margin: 0;
+            flex-shrink: 0;
+        }
+
+        .heard-text {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .skipped-chip {
+            flex-shrink: 0;
+            border: 1px solid var(--border-strong);
+            border-radius: 999px;
+            padding: 0 8px;
+            font-size: var(--font-size-xs);
+            color: var(--text-muted);
+            text-transform: none;
+            letter-spacing: normal;
         }
 
         /* ── Action bar ── */
@@ -443,11 +485,13 @@ export class AssistantView extends LitElement {
         onSendText: { type: Function },
         shouldAnimateResponse: { type: Boolean },
         statusText: { type: String },
+        connectionNotice: { type: String },
         isAnalyzing: { type: Boolean, state: true },
         _model: { state: true },
         _memoryTurns: { state: true },
         _lastQuestion: { state: true },
         _heard: { state: true },
+        _heardSkipped: { state: true },
         _copied: { state: true },
         _audio: { state: true },
     };
@@ -459,11 +503,13 @@ export class AssistantView extends LitElement {
         this.selectedProfile = 'discussant';
         this.onSendText = () => {};
         this.statusText = '';
+        this.connectionNotice = '';
         this.isAnalyzing = false;
         this._model = '';
         this._memoryTurns = null; // null until the backend reports memory
         this._lastQuestion = '';
-        this._heard = ''; // cascade mode: live transcript of the other party
+        this._heard = ''; // cascade mode: newest line of the other party, as long as no answer belongs to it
+        this._heardSkipped = false; // it was decided that this line gets no answer
         this._copied = false;
         this._audio = null; // { state, level, reason } from the main process while a session runs
         this._loadModel();
@@ -485,6 +531,22 @@ export class AssistantView extends LitElement {
         if (typeof data.model === 'string' && data.model) this._model = data.model;
     }
 
+    _onTranscript(data) {
+        const text = typeof data?.text === 'string' ? data.text : '';
+        if (data?.skipped) {
+            // The decision can come after the next line was heard. A joined turn ends with the line on screen.
+            if (this._heard && text.endsWith(this._heard)) this._heardSkipped = true;
+            return;
+        }
+        this._heard = text;
+        this._heardSkipped = false;
+    }
+
+    // An answer is about to be shown: its question moves into the header, and a skipped line is no longer the newest thing.
+    _onAnswerStart(meta) {
+        if (this._heardSkipped || (meta?.question || '').endsWith(this._heard)) this._onTranscript(null);
+    }
+
     async _clearMemory() {
         if (!window.electronAPI) return;
         if (!window.confirm('Clear discussion memory? Whitsun will forget everything said so far in this meeting.')) return;
@@ -492,7 +554,7 @@ export class AssistantView extends LitElement {
             await window.electronAPI.invoke('discussion-memory:clear');
             this._memoryTurns = 0;
             this._lastQuestion = '';
-            this._heard = '';
+            this._onTranscript(null);
         } catch (e) {
             console.error('Failed to clear discussion memory:', e);
         }
@@ -649,7 +711,8 @@ export class AssistantView extends LitElement {
                 api.on('scroll-response-down', () => this.scrollResponseDown()),
                 api.on('audio-status', (_, data) => (this._audio = data)),
                 api.on('discussion-memory-update', (_, data) => this._applyMemory(data)),
-                api.on('transcript-update', (_, data) => (this._heard = data && typeof data.text === 'string' ? data.text : '')),
+                api.on('transcript-update', (_, data) => this._onTranscript(data)),
+                api.on('question-meta', (_, meta) => this._onAnswerStart(meta)),
             ];
             // Snapshot for when the view mounts mid-meeting; ignored if the backend lacks the handler.
             api.invoke('discussion-memory:get')
@@ -796,7 +859,8 @@ export class AssistantView extends LitElement {
         const isThinking = !paused && !noAudio && this._isThinking();
         const noAnswer = status.startsWith('answer error') ? 'No answer (error)' : status.startsWith('no answer') ? this.statusText : '';
         const isErr = !paused && (noAudio || Boolean(noAnswer) || status.includes('error'));
-        const isLive = !isErr && !paused && (status.includes('live') || status.includes('listening'));
+        const reconnecting = (this.connectionNotice || '').startsWith('Reconnecting');
+        const isLive = !isErr && !paused && !reconnecting && (status.includes('live') || status.includes('listening'));
         const label = paused
             ? this._audio.reason
             : noAudio
@@ -810,9 +874,51 @@ export class AssistantView extends LitElement {
             <div class="status-bar" role="status" aria-live="polite">
                 ${isThinking ? html`<span class="spinner"></span>` : html`<span class="live-dot ${isLive ? 'on' : isErr ? 'err' : ''}"></span>`}
                 <span class=${noAudio ? 'no-audio' : ''} title=${noAudio ? this._audio.reason : noAnswer ? this.statusText : ''}>${label}</span>
-                ${this._renderAudioMeter()} ${this._model ? html`<span class="badge" title="Active model">${this._model}</span>` : ''}
+                ${this.connectionNotice ? html`<span class="connection">${this.connectionNotice}</span>` : ''} ${this._renderAudioMeter()}
+                ${this._model ? html`<span class="badge" title="Active model">${this._model}</span>` : ''}
                 <span class="spacer"></span>
                 <span title="Turns kept in discussion memory">Memory: ${this._memoryTurns === null ? '–' : `${this._memoryTurns} turns`}</span>
+            </div>
+        `;
+    }
+
+    // The header above an answer is the question of that answer, never a newer line. Before the first answer it is what is heard.
+    _renderQuestion(hasResponse) {
+        const meta = hasResponse ? this.responseMeta?.[this.currentResponseIndex] : null;
+        const question = hasResponse ? meta?.question : this._heard || this._lastQuestion;
+        if (!question && meta?.source !== 'screen') return '';
+        const labels = { chat: meta?.sender ? `Chat · ${meta.sender}` : 'Chat', user: 'You asked', screen: 'Screen analysis' };
+        const label = labels[meta?.source] || (!hasResponse && this._heard ? 'They said' : 'They asked');
+        return html`
+            <div class="question">
+                <div class="question-label" style="display:flex;align-items:center;gap:6px;">
+                    ${
+                        meta?.source === 'chat'
+                            ? html`<span
+                                  style="font-size:10px;font-weight:600;padding:1px 6px;border-radius:4px;background:rgba(99,102,241,0.2);color:#a5b4fc;text-transform:uppercase;letter-spacing:0.03em;"
+                                  >${label}</span
+                              >`
+                            : label
+                    }
+                    ${!hasResponse && this._heard ? this._renderSkippedChip() : ''}
+                </div>
+                ${question ? html`<div class="question-text" title=${question}>${question}</div>` : ''}
+            </div>
+        `;
+    }
+
+    _renderSkippedChip() {
+        return this._heardSkipped ? html`<span class="skipped-chip">Skipped</span>` : '';
+    }
+
+    // Below the answer, so that it cannot be read as the question of that answer.
+    _renderHeard() {
+        if (!this._heard) return '';
+        return html`
+            <div class="heard">
+                <span class="question-label">They said</span>
+                <span class="heard-text" title=${this._heard}>${this._heard}</span>
+                ${this._renderSkippedChip()}
             </div>
         `;
     }
@@ -821,11 +927,6 @@ export class AssistantView extends LitElement {
         const count = this.responses.length;
         const idx = this.currentResponseIndex;
         const hasResponse = count > 0 && idx >= 0;
-
-        const currentMeta = Array.isArray(this.responseMeta) ? this.responseMeta[idx] : null;
-        const isChatSource = currentMeta?.source === 'chat';
-        const chatLabel = currentMeta?.sender ? `Chat · ${currentMeta.sender}` : 'Chat';
-        const questionText = (isChatSource && currentMeta?.question) || this._heard || this._lastQuestion;
 
         return html`
             <link rel="stylesheet" href="assets/katex/katex.min.css" />
@@ -849,29 +950,10 @@ export class AssistantView extends LitElement {
                       `
                     : ''
             }
-            ${
-                questionText
-                    ? html`
-                          <div class="question">
-                              <div class="question-label" style="display:flex;align-items:center;gap:6px;">
-                                  ${
-                                      isChatSource
-                                          ? html`<span
-                                                style="font-size:10px;font-weight:600;padding:1px 6px;border-radius:4px;background:rgba(99,102,241,0.2);color:#a5b4fc;text-transform:uppercase;letter-spacing:0.03em;"
-                                                >${chatLabel}</span
-                                            >`
-                                          : this._heard
-                                            ? 'They said'
-                                            : 'They asked'
-                                  }
-                              </div>
-                              <div class="question-text" title=${questionText}>${questionText}</div>
-                          </div>
-                      `
-                    : ''
-            }
+            ${this._renderQuestion(hasResponse)}
 
             <div class="response-container" id="responseContainer"></div>
+            ${hasResponse ? this._renderHeard() : ''}
 
             <div class="action-bar">
                 <button class="action-btn" @click=${this._copyAnswer} ?disabled=${!hasResponse} title="Copy answer">

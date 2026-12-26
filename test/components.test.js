@@ -441,3 +441,35 @@ test('history: the time to the first words is shown when it was measured', async
     const [, answer] = view.collectConversation({ conversationHistory: [{ transcription: 'q', ai_response: 'a', ttfwMs: 900 }] });
     assert.equal(answer.ttfwMs, 900);
 });
+
+test('connection notices have their own chip: "Thinking…" and "Skipped" stay, "Reconnected" goes away by itself', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { CheatingDaddyApp } = await load('app/CheatingDaddyApp.js');
+    const { AssistantView } = await load('views/AssistantView.js');
+    const { isConnectionStatus } = require('../src/utils/answerStatus');
+    const text = t => (t && t.strings ? t.strings.reduce((s, part, i) => s + part + text(t.values[i]), '') : String(t ?? ''));
+    const app = instance(CheatingDaddyApp, { connectionNotice: '' });
+    const bar = () =>
+        text(instance(AssistantView, { statusText: app.statusText, connectionNotice: app.connectionNotice, _memoryTurns: 0 })._renderStatusBar());
+    for (const turn of ['Thinking…', 'Skipped', 'Answering…']) {
+        app.setStatus(turn);
+        app.setStatus('Reconnecting... (1/5)');
+        assert.match(bar(), new RegExp(`>${turn}<[\\s\\S]*class="connection">Reconnecting\\.\\.\\. \\(1/5\\)<`));
+        app.setStatus('Reconnected! Listening...');
+        assert.match(bar(), new RegExp(`>${turn}<[\\s\\S]*class="connection">Reconnected<`));
+        t.mock.timers.tick(3000);
+        assert.doesNotMatch(bar(), /class="connection"/);
+        assert.equal(app.statusText, turn);
+    }
+    app.setStatus('Listening...');
+    app.setStatus('Reconnecting... (2/5)');
+    assert.doesNotMatch(bar(), /live-dot on/, 'not shown as live while the connection is down');
+    app.setStatus('Session closed');
+    assert.equal(app.connectionNotice, '');
+    // Main and renderer must sort every status text the same way.
+    for (const s of ['Reconnecting... (1/3)', 'Reconnected! Listening...', 'Reconnecting, try again in a moment', 'Listening...', 'Skipped']) {
+        app.connectionNotice = '';
+        app.setStatus(s);
+        assert.equal(app.connectionNotice !== '', isConnectionStatus(s), s);
+    }
+});

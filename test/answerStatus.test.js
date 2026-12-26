@@ -155,3 +155,21 @@ test('gate: another status or the end of the session cancels the pending return 
     t.mock.timers.tick(10000);
     assert.equal(sent.at(-1)[1], 'No answer (timeout)');
 });
+
+test('gate: a connection notice neither ends "Skipped" early nor stops its timer', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const sent = [];
+    const gate = createStatusGate((ch, d) => sent.push(d));
+    gate('update-status', 'Skipped');
+    t.mock.timers.tick(500);
+    gate('update-status', 'Reconnecting... (1/5)');
+    gate('update-status', 'Reconnected! Listening...');
+    t.mock.timers.tick(SKIPPED_MS - 501);
+    assert.equal(sent.at(-1), 'Reconnected! Listening...');
+    t.mock.timers.tick(1);
+    assert.deepEqual(sent, ['Skipped', 'Reconnecting... (1/5)', 'Reconnected! Listening...', 'Listening...']);
+    gate('update-status', 'Thinking…');
+    gate('update-status', 'Reconnected! Listening...');
+    t.mock.timers.tick(10000);
+    assert.equal(sent.length, 6, 'nothing ends "Thinking…" but the turn itself');
+});

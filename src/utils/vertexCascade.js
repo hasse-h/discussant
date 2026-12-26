@@ -402,8 +402,8 @@ function createCascade(deps) {
         run.quiet = false;
         run.timing.firstVisibleAt = Date.now();
         // Sent with the text, not at the start: with several requests running, the next card belongs to whoever has text first.
-        if (run.source === 'chat') deps.send('question-meta', { source: 'chat', sender: run.meta.sender, question: run.question });
-        else if (run.source === 'other_party') deps.send('question-meta', { source: 'audio', sender: '', question: run.question });
+        const source = run.source === 'other_party' ? 'audio' : run.source;
+        deps.send('question-meta', { source, sender: run.meta.sender, question: run.question });
         deps.send('new-response', run.text);
         showProgress();
     };
@@ -570,6 +570,9 @@ function createCascade(deps) {
         }
     }
 
+    // Tells the view that the line it shows as heard gets no answer.
+    const markSkipped = text => deps.send('transcript-update', { text, final: true, skipped: true });
+
     // The model is done (or has failed) and the turn is over: show, remember, save and report the result.
     function settle(run, error) {
         const { source, meta } = run;
@@ -598,6 +601,7 @@ function createCascade(deps) {
             deps.saveTurn(run.question, answerText, { ...meta, latency });
         } else {
             saveUnanswered();
+            if (source === 'other_party') markSkipped(run.question);
         }
         emitMemory();
         runs.delete(run);
@@ -685,6 +689,7 @@ function createCascade(deps) {
     // Small talk and short statements are settled here, without asking the model.
     const skipLocally = (text, speechEndAt) => {
         deps.saveTurn(text, '');
+        markSkipped(text);
         const now = Date.now();
         logEvent('answer.latency', {
             source: 'other_party',
@@ -737,6 +742,7 @@ function createCascade(deps) {
             waiting.options = { ...waiting.options, decide: false, force: true };
             return { success: true, alreadyAnswering: true };
         }
+        deps.send('transcript-update', { text: heard, final: true }); // no longer "Skipped"
         return answer(heard, { force: true });
     }
 

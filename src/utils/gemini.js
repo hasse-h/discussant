@@ -709,7 +709,9 @@ let sttVocabulary = []; // names and terms from My Facts and the prep materials
 let correctNames = text => text;
 let vertexResumeHandle = null;
 let vertexReconnecting = false;
-const newVertexTurn = () => ({ heard: '', answer: '', typed: '', interrupted: false });
+// typed: a question sent as text (typedInput is what was sent, typedSource who asked it: 'user' or 'audio').
+// announced: the question the card of this turn was shown with.
+const newVertexTurn = () => ({ heard: '', answer: '', typed: '', typedInput: '', typedSource: 'user', announced: '', interrupted: false });
 let vertexTurn = newVertexTurn();
 let lastVoicedAt = 0; // last speech (not background sound) from the other party
 const speechGate = new SpeechGate();
@@ -846,6 +848,20 @@ function speechEndedAt(lastWordsAt) {
     return lastVoicedAt && lastVoicedAt < lastWordsAt && lastWordsAt - lastVoicedAt < MAX_WORD_LAG_MS ? lastVoicedAt : lastWordsAt;
 }
 
+// Native Live: which question the answer card of this turn belongs to.
+function announceQuestion({ update = false } = {}) {
+    const question = vertexTurn.typed.trim() || vertexTurn.heard.trim();
+    if (update && question === vertexTurn.announced) return;
+    vertexTurn.announced = question;
+    const source = vertexTurn.typed ? vertexTurn.typedSource : 'audio';
+    sendToRenderer('question-meta', { source, sender: '', question, ...(update ? { update } : {}) });
+}
+
+function sendLiveQuestion(session, question, note, source) {
+    Object.assign(vertexTurn, { typed: question, typedInput: `${note}\n${question}`, typedSource: source });
+    return session.sendRealtimeInput({ text: vertexTurn.typedInput });
+}
+
 // Commit the current turn (heard speech + streamed answer) into memory and history.
 function commitVertexTurn({ interrupted = vertexTurn.interrupted } = {}) {
     if (cascade) {
@@ -858,6 +874,7 @@ function commitVertexTurn({ interrupted = vertexTurn.interrupted } = {}) {
     const typed = vertexTurn.typed.trim();
     const raw = vertexTurn.answer.trim();
     const answer = cleanAnswer(raw);
+    if (answer) announceQuestion({ update: true }); // the transcript can arrive after the answer has started
     vertexTurn = newVertexTurn();
     if (heard) discussionMemory.addOtherPartyUtterance(heard);
     if (answer) {
@@ -925,6 +942,7 @@ function handleVertexMessage(message) {
     if (chunk) {
         const isFirst = vertexTurn.answer === '';
         vertexTurn.answer += chunk;
+        if (isFirst) announceQuestion();
         sendToRenderer(isFirst ? 'new-response' : 'update-response', vertexTurn.answer);
     }
 
@@ -1366,6 +1384,16 @@ async function reconnectVertex(reason) {
             primarySender.flush(); // replay audio buffered during the gap
             logTransportEvent('vertex.live.reconnected', { reason, attempt, turnCount: discussionMemory.getTurnCount() });
             sendToRenderer('update-status', 'Reconnected! Listening...');
+            if (!cascade) {
+                // The old session took an unanswered typed question with it. Asked again, it also cannot be taken for
+                // the question of the next spoken answer.
+                try {
+                    if (vertexTurn.typedInput) await session.sendRealtimeInput({ text: vertexTurn.typedInput });
+                    else sendToRenderer('update-status', 'Listening...'); // native Live has no turn status to protect
+                } catch (e) {
+                    console.error('Sending the typed question again failed:', e.message);
+                }
+            }
             emitMemoryUpdate();
             return true;
         }
@@ -1424,6 +1452,7 @@ async function attemptReconnect() {
 
             // Don't reset reconnectAttempts here - let it reset on next fresh session
             sendToRenderer('update-status', 'Reconnected! Listening...');
+            sendToRenderer('update-status', 'Listening...'); // clears the error of the lost connection
             console.log('Session reconnected successfully');
             return true;
         }
@@ -1602,8 +1631,7 @@ async function answerLastHeard() {
         sendToRenderer('update-status', heard ? 'Reconnecting, try again in a moment' : 'Nothing heard yet to answer');
         return { success: false, error: 'Nothing to answer' };
     }
-    vertexTurn.typed = heard;
-    await session.sendRealtimeInput({ text: `${LAST_HEARD_NOTE}\n${heard}` });
+    await sendLiveQuestion(session, heard, LAST_HEARD_NOTE, 'audio');
     return { success: true };
 }
 
@@ -1615,6 +1643,7 @@ const LAST_HEARD_NOTE = `The user asked for an answer to the last thing the othe
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const SCREEN_NOTHING_TO_ADD = 'Nothing to add about this screen.';
+const SCREEN_META = { source: 'screen', sender: '', question: '' }; // its card answers no question
 
 async function sendImageToVertex(base64Data, prompt) {
     const settings = getVertexSettings();
@@ -1633,12 +1662,14 @@ async function sendImageToVertex(base64Data, prompt) {
         for await (const chunk of stream) {
             const t = cascadeChunkText(chunk);
             if (!t) continue;
+            if (!fullText) sendToRenderer('question-meta', SCREEN_META);
             sendToRenderer(fullText ? 'update-response' : 'new-response', (fullText += t));
         }
         sendToRenderer.flush();
         const answer = cleanAnswer(fullText);
         if (!answer) {
             // Silence (or an empty reply) has no card of its own; say so, so the screenshot request visibly settles.
+            sendToRenderer('question-meta', SCREEN_META);
             sendToRenderer('new-response', SCREEN_NOTHING_TO_ADD);
             return { success: true, text: '', model };
         }
@@ -1741,14 +1772,15 @@ function setupGeminiIpcHandlers(geminiSessionRef) {
 
         try {
             if (currentProviderMode === 'vertex') {
-                vertexTurn.typed = text.trim();
-            } else if (hasGroqKey()) {
+                await sendLiveQuestion(geminiSessionRef.current, text.trim(), TYPED_QUESTION_NOTE, 'user');
+                return { success: true };
+            }
+            if (hasGroqKey()) {
                 groqRequestStartedForTurn = true;
                 sendToGroq(text.trim());
             }
 
-            const typed = currentProviderMode === 'vertex' ? `${TYPED_QUESTION_NOTE}\n${text.trim()}` : text.trim();
-            await geminiSessionRef.current.sendRealtimeInput({ text: typed });
+            await geminiSessionRef.current.sendRealtimeInput({ text: text.trim() });
             return { success: true };
         } catch (error) {
             console.error('Error sending text:', error.message);

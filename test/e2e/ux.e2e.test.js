@@ -195,6 +195,7 @@ test('F2: a new answer starts at the top, the headline stays pinned and the ques
     const view = page.locator('assistant-view');
     const box = view.locator('#responseContainer');
     await toRenderer('transcript-update', { text: 'A very long question that goes on. '.repeat(30), final: true });
+    await toRenderer('question-meta', { source: 'audio', sender: '', question: 'A very long question that goes on. '.repeat(30) });
     await toRenderer('new-response', LONG_ANSWER.slice(0, 400));
     await toRenderer('update-response', LONG_ANSWER);
     await view.getByText('last line.').waitFor({ state: 'attached' });

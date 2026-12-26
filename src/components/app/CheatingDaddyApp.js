@@ -7,6 +7,9 @@ import { AssistantView } from '../views/AssistantView.js';
 import { AICustomizeView } from '../views/AICustomizeView.js';
 import { FeedbackView } from '../views/FeedbackView.js';
 
+const CONNECTION_STATUS = /^Reconnect(ing\.\.\.|ed!)/; // isConnectionStatus in utils/answerStatus.js
+const RECONNECTED_MS = 3000;
+
 export class CheatingDaddyApp extends LitElement {
     static styles = css`
         * {
@@ -304,6 +307,7 @@ export class CheatingDaddyApp extends LitElement {
     static properties = {
         currentView: { type: String },
         statusText: { type: String },
+        connectionNotice: { type: String },
         startTime: { type: Number },
         isRecording: { type: Boolean },
         sessionActive: { type: Boolean },
@@ -329,6 +333,7 @@ export class CheatingDaddyApp extends LitElement {
         super();
         this.currentView = 'main';
         this.statusText = '';
+        this.connectionNotice = ''; // "Reconnecting... (1/5)" or "Reconnected", shown beside the turn status
         this.startTime = null;
         this.isRecording = false;
         this.sessionActive = false;
@@ -392,7 +397,8 @@ export class CheatingDaddyApp extends LitElement {
         if (api) {
             this._unsubscribers = [
                 api.on('question-meta', (_, meta) => {
-                    this._pendingQuestionMeta = meta;
+                    if (meta?.update) this.correctLastQuestion(meta);
+                    else this._pendingQuestionMeta = meta;
                 }),
                 api.on('chat-accessibility-status', (_, status) => {
                     this.chatAccessibilityMissing = status ? !status.trusted : false;
@@ -443,11 +449,21 @@ export class CheatingDaddyApp extends LitElement {
 
     // ── Status & Responses ──
 
+    // A connection notice never replaces what the turn is doing ("Thinking…", "Skipped").
     setStatus(text) {
+        if (CONNECTION_STATUS.test(text)) return this.setConnectionNotice(text);
+        if (text === 'Session closed') this.setConnectionNotice('');
         this.statusText = text;
         if (text.includes('Ready') || text.includes('Listening') || text.includes('Error')) {
             this._currentResponseIsComplete = true;
         }
+    }
+
+    setConnectionNotice(text) {
+        clearTimeout(this._connectionTimer);
+        const done = text.startsWith('Reconnected');
+        this.connectionNotice = done ? 'Reconnected' : text;
+        if (done) this._connectionTimer = setTimeout(() => (this.connectionNotice = ''), RECONNECTED_MS);
     }
 
     setAudioStatus(audio) {
@@ -468,6 +484,12 @@ export class CheatingDaddyApp extends LitElement {
         this.requestUpdate();
     }
 
+    // Native Live transcribes the question while the answer is already streaming: complete it on the card it belongs to.
+    correctLastQuestion({ source, sender, question }) {
+        const metas = this.responseMeta || [];
+        if (metas.at(-1)?.source === source) this.responseMeta = [...metas.slice(0, -1), { source, sender, question }];
+    }
+
     // The silence gate showed text that turned out to be a [NO_RESPONSE] signal: remove its card again.
     discardLastResponse() {
         this._pendingQuestionMeta = null;
@@ -482,6 +504,7 @@ export class CheatingDaddyApp extends LitElement {
     // The main process has given up and closed the session: stop capture and the timer and go back to the start page.
     handleReconnectFailed(data) {
         cheatingDaddy.stopCapture();
+        this.setConnectionNotice('');
         this.sessionActive = false;
         this._stopTimer();
         this._startError = (data && data.message) || 'The Vertex AI connection was lost';
@@ -575,6 +598,7 @@ export class CheatingDaddyApp extends LitElement {
             this.requestUpdate();
             return;
         }
+        this.setConnectionNotice('');
         this.setStatus(result.warning || capture.warning || 'Live');
         this.responses = [];
         this.responseMeta = [];
@@ -694,6 +718,7 @@ export class CheatingDaddyApp extends LitElement {
                         .currentResponseIndex=${this.currentResponseIndex}
                         .selectedProfile=${this.selectedProfile}
                         .statusText=${this.statusText}
+                        .connectionNotice=${this.connectionNotice}
                         .onSendText=${msg => this.handleSendText(msg)}
                         .shouldAnimateResponse=${this.shouldAnimateResponse}
                         @response-index-changed=${this.handleResponseIndexChanged}
